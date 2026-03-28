@@ -237,6 +237,7 @@ const api = {
     getTeacherClasses: (teacherId, sessionId) => apiFetch(`/teachers/${teacherId}/classes?sessionId=${sessionId}`),
     assignFormTeacherToAllSubjects: (teacherId, classSessionId, setAsFormTeacher = true) =>
         apiFetch(`/teachers/${teacherId}/assign/class-session/${classSessionId}/all-subjects?setAsFormTeacher=${setAsFormTeacher}`, { method: "POST" }),
+    bulkAssignTeacherToSubjects: (teacherId, classSubjectIds) => apiFetch(`/teachers/${teacherId}/assign/subjects/bulk`, { method: "POST", body: JSON.stringify({ classSubjectIds }), }),
 
     // Students
     getStudents: (q = "", page = 0, size = 20) => apiFetch(`/students?q=${encodeURIComponent(q)}&page=${page}&size=${size}`),
@@ -2415,7 +2416,11 @@ function TeachersPage({ user }) {
     const [sessions, setSessions] = useState([]);
     const [classSessions, setClassSessions] = useState([]);
     const [classSubjects, setClassSubjects] = useState([]);
-    const [assignForm, setAssignForm] = useState({ classSessionId: "", classSubjectId: "", isFormTeacher: false, reassign: false });
+    // CHANGE 2: selectedSubjectIds (array) replaces classSubjectId (single string)
+    const [assignForm, setAssignForm] = useState({
+        classSessionId: "", selectedSubjectIds: [], isFormTeacher: false,
+        reassign: false, setAsFormTeacher: true
+    });
     const [assigning, setAssigning] = useState(false);
     const [createUserForm, setCreateUserForm] = useState({ password: "", profileId: null });
     const [showCreateUser, setShowCreateUser] = useState(null);
@@ -2451,7 +2456,12 @@ function TeachersPage({ user }) {
         if (!showCreateUser) return;
         setCreating(true);
         try {
-            await api.createUser(user.schoolId, { email: showCreateUser.email, password: createUserForm.password, role: "TEACHER", profileId: showCreateUser.teacherId });
+            await api.createUser(user.schoolId, {
+                email: showCreateUser.email,
+                password: createUserForm.password,
+                role: "TEACHER",
+                profileId: showCreateUser.teacherId,
+            });
             toast.success("Teacher login account created");
             setShowCreateUser(null);
             setCreateUserForm({ password: "" });
@@ -2471,18 +2481,33 @@ function TeachersPage({ user }) {
         setClassSubjects(r.data || []);
     };
 
-    // FIX: differentiate first-time assign (POST) vs reassign (PUT)
+    // CHANGE 4: bulk subject assignment — uses api.bulkAssignTeacherToSubjects
     const handleAssign = async () => {
         setAssigning(true);
         try {
             if (assignForm.classSessionId) {
-                await api.assignTeacherToClass(showAssign.id, assignForm.classSessionId, assignForm.isFormTeacher);
+                await api.assignTeacherToClass(
+                    showAssign.id, assignForm.classSessionId, assignForm.isFormTeacher
+                );
             }
-            if (assignForm.classSubjectId) {
+            if (assignForm.selectedSubjectIds.length > 0) {
                 if (assignForm.reassign) {
-                    await api.reassignTeacherToSubject(showAssign.id, assignForm.classSubjectId);
+                    // Force-reassign each selected subject one by one (PUT)
+                    for (const id of assignForm.selectedSubjectIds) {
+                        await api.reassignTeacherToSubject(showAssign.id, id);
+                    }
                 } else {
-                    await api.assignTeacherToSubject(showAssign.id, assignForm.classSubjectId);
+                    // Bulk assign — skips subjects already owned by a different teacher
+                    const r = await api.bulkAssignTeacherToSubjects(
+                        showAssign.id, assignForm.selectedSubjectIds
+                    );
+                    if (r.data?.skippedOtherTeacher > 0) {
+                        toast.warn(
+                            `${r.data.skippedOtherTeacher} subject(s) skipped — already have teachers: ` +
+                            `${r.data.skippedSubjectNames.join(", ")}. ` +
+                            `Tick "force reassign" to override.`
+                        );
+                    }
                 }
             }
             toast.success("Teacher assigned");
@@ -2521,7 +2546,6 @@ function TeachersPage({ user }) {
 
     const handleDeactivateTeacherUser = async (teacher) => {
         try {
-            // Fetch school users to find the userId linked to this teacher profile
             const r = await api.getSchoolUsers(user.schoolId);
             const users = r.data || [];
             const match = users.find(u => u.email === teacher.email);
@@ -2545,7 +2569,6 @@ function TeachersPage({ user }) {
         setViewTeacherLoading(false);
     };
 
-    // FIX: Unassign teacher from subject (DELETE)
     const handleUnassign = async (teacherId, classSubjectId) => {
         try {
             await api.unassignTeacherFromSubject(teacherId, classSubjectId);
@@ -2568,8 +2591,12 @@ function TeachersPage({ user }) {
                                 <div style={{ display: "flex", gap: 8 }}>
                                     <Btn size="sm" variant="ghost" onClick={() => handleViewTeacher(r.id)}>View</Btn>
                                     <Btn size="sm" variant="ghost" onClick={() => {
-                                        setShowAssign(r); // Replace both occurrences of the assignForm reset:
-                                        setAssignForm({ classSessionId: "", classSubjectId: "", isFormTeacher: false, reassign: false, setAsFormTeacher: true });
+                                        setShowAssign(r);
+                                        // CHANGE 3: reset selectedSubjectIds, not classSubjectId
+                                        setAssignForm({
+                                            classSessionId: "", selectedSubjectIds: [],
+                                            isFormTeacher: false, reassign: false, setAsFormTeacher: true
+                                        });
                                     }}>Assign</Btn>
                                     <Btn size="sm" variant="danger" onClick={() => handleDeactivateTeacherUser(r)}>Deactivate</Btn>
                                 </div>
@@ -2599,7 +2626,9 @@ function TeachersPage({ user }) {
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                     <Input label="Email" value={showCreateUser?.email || ""} disabled />
-                    <Input label="Temporary Password" type="password" value={createUserForm.password} onChange={e => setCreateUserForm(f => ({ ...f, password: e.target.value }))} placeholder="Min. 8 characters" />
+                    <Input label="Temporary Password" type="password" value={createUserForm.password}
+                        onChange={e => setCreateUserForm(f => ({ ...f, password: e.target.value }))}
+                        placeholder="Min. 8 characters" />
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 24 }}>
                     <Btn variant="ghost" onClick={() => setShowCreateUser(null)}>Skip</Btn>
@@ -2619,9 +2648,16 @@ function TeachersPage({ user }) {
                     {/* ── Class-session + form teacher flag ── */}
                     <div style={{ display: "flex", gap: 10 }}>
                         <Select label="Class" style={{ flex: 1 }} value={assignForm.classSessionId}
-                            onChange={e => { setAssignForm(f => ({ ...f, classSessionId: e.target.value })); loadClassSubjects(e.target.value); }}>
+                            onChange={e => {
+                                setAssignForm(f => ({ ...f, classSessionId: e.target.value, selectedSubjectIds: [] }));
+                                loadClassSubjects(e.target.value);
+                            }}>
                             <option value="">Select class</option>
-                            {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}{cs.sessionName ? ` — ${cs.sessionName}` : ""}</option>)}
+                            {classSessions.map(cs => (
+                                <option key={cs.id} value={cs.id}>
+                                    {cs.className}{cs.sessionName ? ` — ${cs.sessionName}` : ""}
+                                </option>
+                            ))}
                         </Select>
                         <div style={{ display: "flex", flexDirection: "column", gap: 6, justifyContent: "flex-end" }}>
                             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-2)", cursor: "pointer" }}>
@@ -2632,7 +2668,7 @@ function TeachersPage({ user }) {
                         </div>
                     </div>
 
-                    {/* ── Assign All Subjects — shown once a class is selected ── */}
+                    {/* ── Assign All Subjects — primary school shortcut ── */}
                     {assignForm.classSessionId && (
                         <div style={{
                             padding: "14px 16px",
@@ -2646,9 +2682,8 @@ function TeachersPage({ user }) {
                                     Assign All Subjects at Once
                                 </div>
                                 <div style={{ fontSize: 12, color: "var(--text-2)", lineHeight: 1.5 }}>
-                                    Assigns this teacher to every unowned subject in the selected class.
-                                    Subjects already assigned to a specialist teacher are preserved and skipped.
-                                    Also sets this teacher as form teacher for the class.
+                                    Assigns this teacher to every unowned subject in the class.
+                                    Subjects already assigned to a specialist teacher are skipped.
                                 </div>
                             </div>
                             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -2657,13 +2692,8 @@ function TeachersPage({ user }) {
                                         onChange={e => setAssignForm(f => ({ ...f, setAsFormTeacher: e.target.checked }))} />
                                     Set as form teacher
                                 </label>
-                                <Btn
-                                    size="sm"
-                                    variant="primary"
-                                    loading={assigning}
-                                    onClick={handleAssignAll}
-                                    style={{ marginLeft: "auto" }}
-                                >
+                                <Btn size="sm" variant="primary" loading={assigning}
+                                    onClick={handleAssignAll} style={{ marginLeft: "auto" }}>
                                     Assign All Subjects
                                 </Btn>
                             </div>
@@ -2671,43 +2701,86 @@ function TeachersPage({ user }) {
                     )}
 
                     {/* ── Divider ── */}
-                    {assignForm.classSessionId && (
+                    {assignForm.classSessionId && classSubjects.length > 0 && (
                         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                             <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
-                            <span style={{ fontSize: 11, color: "var(--text-3)", whiteSpace: "nowrap" }}>or assign a specific subject</span>
+                            <span style={{ fontSize: 11, color: "var(--text-3)", whiteSpace: "nowrap" }}>
+                                or assign specific subjects
+                            </span>
                             <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
                         </div>
                     )}
 
-                    {/* ── Single subject assignment ── */}
-                    <Select label="Assign to Subject" value={assignForm.classSubjectId}
-                        onChange={e => setAssignForm(f => ({ ...f, classSubjectId: e.target.value }))}>
-                        <option value="">Select subject (optional)</option>
-                        {classSubjects.map(cs => (
-                            <option key={cs.id} value={cs.id}>
-                                {cs.subjectName}{cs.teacherName ? ` (currently: ${cs.teacherName})` : ""}
-                            </option>
-                        ))}
-                    </Select>
+                    {/* CHANGE 5: multi-select checkbox list replaces single <Select> */}
+                    {classSubjects.length > 0 && (
+                        <div>
+                            <label style={{
+                                fontSize: 12, fontWeight: 500, color: "var(--text-2)",
+                                letterSpacing: "0.03em", display: "block", marginBottom: 6,
+                            }}>
+                                Subjects (select one or more)
+                            </label>
+                            <div style={{
+                                maxHeight: 200, overflowY: "auto",
+                                display: "flex", flexDirection: "column", gap: 2,
+                                background: "var(--bg-2)", borderRadius: "var(--radius)", padding: "8px 12px",
+                            }}>
+                                {classSubjects.map(cs => {
+                                    const checked = assignForm.selectedSubjectIds.includes(cs.id);
+                                    return (
+                                        <label key={cs.id} style={{
+                                            display: "flex", alignItems: "center", gap: 10,
+                                            fontSize: 13, cursor: "pointer", padding: "6px 0",
+                                            borderBottom: "1px solid var(--border)",
+                                        }}>
+                                            <input type="checkbox" checked={checked}
+                                                onChange={() => setAssignForm(f => ({
+                                                    ...f,
+                                                    selectedSubjectIds: checked
+                                                        ? f.selectedSubjectIds.filter(id => id !== cs.id)
+                                                        : [...f.selectedSubjectIds, cs.id],
+                                                }))} />
+                                            <span style={{ flex: 1 }}>{cs.subjectName}</span>
+                                            {cs.teacherName && (
+                                                <span style={{ fontSize: 11, color: "var(--text-3)" }}>
+                                                    {cs.teacherName}
+                                                </span>
+                                            )}
+                                        </label>
+                                    );
+                                })}
+                            </div>
 
-                    {assignForm.classSubjectId && (
-                        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--text-2)", cursor: "pointer", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)" }}>
-                            <input type="checkbox" checked={assignForm.reassign}
-                                onChange={e => setAssignForm(f => ({ ...f, reassign: e.target.checked }))} />
-                            Subject already has a teacher — use atomic reassign (PUT)
-                        </label>
+                            {/* Reassign toggle — only visible when subjects are selected */}
+                            {assignForm.selectedSubjectIds.length > 0 && (
+                                <label style={{
+                                    display: "flex", alignItems: "center", gap: 8, fontSize: 12,
+                                    color: "var(--text-2)", cursor: "pointer", marginTop: 8,
+                                    padding: "8px 12px", background: "var(--bg-2)",
+                                    borderRadius: "var(--radius)",
+                                }}>
+                                    <input type="checkbox" checked={assignForm.reassign}
+                                        onChange={e => setAssignForm(f => ({ ...f, reassign: e.target.checked }))} />
+                                    Selected subjects already have teachers — force reassign (PUT)
+                                </label>
+                            )}
+                        </div>
                     )}
                 </div>
 
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 24 }}>
                     <Btn variant="ghost" onClick={() => setShowAssign(null)}>Cancel</Btn>
+                    {/* CHANGE 6: disabled condition updated */}
                     <Btn loading={assigning} onClick={handleAssign}
-                        disabled={!assignForm.classSessionId && !assignForm.classSubjectId}>
+                        disabled={!assignForm.classSessionId && assignForm.selectedSubjectIds.length === 0}>
                         Assign
                     </Btn>
                 </div>
             </Modal>
-            <Modal open={!!viewTeacher} onClose={() => setViewTeacher(null)} title={viewTeacher?.surname ? `${viewTeacher.surname}, ${viewTeacher.otherNames}` : "Teacher Details"} width={460}>
+
+            <Modal open={!!viewTeacher} onClose={() => setViewTeacher(null)}
+                title={viewTeacher?.surname ? `${viewTeacher.surname}, ${viewTeacher.otherNames}` : "Teacher Details"}
+                width={460}>
                 {viewTeacherLoading ? (
                     <div style={{ display: "flex", justifyContent: "center", padding: 40 }}>
                         <Spinner size={28} />
