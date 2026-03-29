@@ -652,42 +652,28 @@ async function loadJsPDF() {
 }
 
 function pdfHeader(doc, { schoolName, title, subtitle, pageWidth }) {
-    // Ink header bar (full width)
-    doc.setFillColor(14, 14, 14);
-    doc.rect(0, 0, pageWidth, 38, "F");
-
-    // Red accent bottom border on header bar
-    doc.setFillColor(200, 57, 43);
-    doc.rect(0, 35, pageWidth, 3, "F");
-
-    // School name — cream, serif bold
     doc.setFont("times", "bold");
-    doc.setFontSize(15);
-    doc.setTextColor(245, 240, 232);
-    doc.text(schoolName || "School", 14, 14);
+    doc.setFontSize(17);
+    doc.setTextColor(10, 10, 10);
+    doc.text(schoolName || "School", pageWidth / 2, 18, { align: "center" });
 
-    // Title — gold/cream, right side
     doc.setFont("times", "bold");
-    doc.setFontSize(11);
-    doc.setTextColor(184, 134, 11);
-    doc.text(title.toUpperCase(), pageWidth - 14, 14, { align: "right" });
+    doc.setFontSize(12);
+    doc.setTextColor(30, 30, 30);
+    doc.text(title, pageWidth / 2, 26, { align: "center" });
 
-    // Subtitle — muted, below in cream zone
     if (subtitle) {
-        doc.setFillColor(237, 232, 219); // --cream
-        doc.rect(0, 38, pageWidth, 11, "F");
         doc.setFont("times", "normal");
-        doc.setFontSize(8);
-        doc.setTextColor(122, 112, 96); // --muted
-        doc.text(subtitle, 14, 45.5);
+        doc.setFontSize(9);
+        doc.setTextColor(60, 60, 60);
+        doc.text(subtitle, pageWidth / 2, 33, { align: "center" });
     }
 
-    // Light border below cream bar
-    doc.setDrawColor(200, 191, 170);
-    doc.setLineWidth(0.3);
-    doc.line(0, subtitle ? 49 : 38, pageWidth, subtitle ? 49 : 38);
-
-    return subtitle ? 55 : 44;
+    doc.setDrawColor(80, 80, 80);
+    doc.setLineWidth(0.6);
+    doc.line(14, 37, pageWidth - 14, 37);
+    doc.setLineWidth(0.2);
+    return 42;
 }
 
 const fmtTime = (t) => {
@@ -740,37 +726,36 @@ async function exportTimetablePDF({ timetable, schoolName }) {
             cellPadding: 4,
             halign: "center",
             valign: "middle",
-            textColor: [51, 51, 51],
-            lineColor: [200, 191, 170],
+            textColor: [15, 15, 15],
+            lineColor: [120, 120, 120],
             lineWidth: 0.3,
         },
         headStyles: {
             font: "times",
             fontStyle: "bold",
-            fontSize: 8,
-            fillColor: [14, 14, 14],
-            textColor: [245, 240, 232],
-            lineColor: [14, 14, 14],
+            fontSize: 9,
+            fillColor: [20, 30, 48],
+            textColor: [255, 255, 255],
+            lineColor: [20, 30, 48],
             lineWidth: 0.3,
             halign: "center",
-            letterSpacing: 0.12,
         },
         columnStyles: {
             0: {
                 font: "times",
                 fontStyle: "bold",
                 halign: "left",
-                fillColor: [237, 232, 219],
-                textColor: [14, 14, 14],
+                fillColor: [220, 228, 240],
+                textColor: [10, 10, 10],
             },
         },
         alternateRowStyles: {
-            fillColor: [237, 232, 219],
-            textColor: [51, 51, 51],
+            fillColor: [238, 243, 250],
+            textColor: [15, 15, 15],
         },
         bodyStyles: {
-            fillColor: [245, 240, 232],
-            textColor: [51, 51, 51],
+            fillColor: [255, 255, 255],
+            textColor: [15, 15, 15],
         },
         margin: { left: 14, right: 14 },
     });
@@ -801,33 +786,33 @@ async function exportReportCardPDF({ reportCard, schoolName }) {
             font: "times",
             fontSize: 10,
             cellPadding: 4,
-            textColor: [51, 51, 51],
-            lineColor: [200, 191, 170],
+            textColor: [15, 15, 15],
+            lineColor: [110, 110, 110],
             lineWidth: 0.3,
         },
         headStyles: {
             font: "times",
             fontStyle: "bold",
-            fontSize: 9,
-            fillColor: [14, 14, 14],
-            textColor: [245, 240, 232],
-            lineColor: [14, 14, 14],
+            fontSize: 10,
+            fillColor: [20, 30, 48],
+            textColor: [255, 255, 255],
+            lineColor: [20, 30, 48],
             lineWidth: 0.3,
         },
         columnStyles: {
-            0: { font: "times", fontStyle: "bold", textColor: [14, 14, 14] },
+            0: { font: "times", fontStyle: "bold", textColor: [10, 10, 10] },
             2: { halign: "center" },
             3: { halign: "center" },
-            4: { halign: "center", fontStyle: "bold", textColor: [14, 14, 14] },
-            5: { halign: "center", fontStyle: "bold", textColor: [200, 57, 43] },
+            4: { halign: "center", fontStyle: "bold", textColor: [10, 10, 10] },
+            5: { halign: "center", fontStyle: "bold", textColor: [10, 10, 10] },
         },
         alternateRowStyles: {
-            fillColor: [237, 232, 219],
-            textColor: [51, 51, 51],
+            fillColor: [238, 243, 250],
+            textColor: [15, 15, 15],
         },
         bodyStyles: {
-            fillColor: [245, 240, 232],
-            textColor: [51, 51, 51],
+            fillColor: [255, 255, 255],
+            textColor: [15, 15, 15],
         },
         foot: [[
             {
@@ -869,10 +854,10 @@ async function exportReportCardPDF({ reportCard, schoolName }) {
         footStyles: {
             font: "times",
             fontSize: 10,
-            textColor: [245, 240, 232],
-            fillColor: [14, 14, 14],
-            lineColor: [200, 57, 43],
-            lineWidth: 0.4,
+            textColor: [255, 255, 255],
+            fillColor: [20, 30, 48],
+            lineColor: [20, 30, 48],
+            lineWidth: 0.3,
         },
         showFoot: "lastPage",
         margin: { left: 14, right: 14 },
@@ -893,7 +878,7 @@ async function exportTranscriptPDF({ transcript, schoolName }) {
         // Term heading
         doc.setFont("times", "bold");
         doc.setFontSize(10.5);
-        doc.setTextColor(200, 57, 43);
+        doc.setTextColor(20, 30, 48);
         doc.text(
             `Term ${term.termNumber}`,
             14, currentY + 4
@@ -922,33 +907,33 @@ async function exportTranscriptPDF({ transcript, schoolName }) {
                 font: "times",
                 fontSize: 9.5,
                 cellPadding: 3.5,
-                textColor: [51, 51, 51],
-                lineColor: [200, 191, 170],
+                textColor: [15, 15, 15],
+                lineColor: [110, 110, 110],
                 lineWidth: 0.3,
             },
             headStyles: {
                 font: "times",
                 fontStyle: "bold",
-                fontSize: 9,
-                fillColor: [14, 14, 14],
-                textColor: [245, 240, 232],
-                lineColor: [14, 14, 14],
+                fontSize: 9.5,
+                fillColor: [20, 30, 48],
+                textColor: [255, 255, 255],
+                lineColor: [20, 30, 48],
                 lineWidth: 0.3,
             },
             columnStyles: {
-                0: { font: "times", fontStyle: "bold", textColor: [14, 14, 14] },
+                0: { font: "times", fontStyle: "bold", textColor: [10, 10, 10] },
                 2: { halign: "center" },
                 3: { halign: "center" },
-                4: { halign: "center", fontStyle: "bold", textColor: [14, 14, 14] },
-                5: { halign: "center", fontStyle: "bold", textColor: [200, 57, 43] },
+                4: { halign: "center", fontStyle: "bold", textColor: [10, 10, 10] },
+                5: { halign: "center", fontStyle: "bold", textColor: [10, 10, 10] },
             },
             alternateRowStyles: {
-                fillColor: [237, 232, 219],
-                textColor: [51, 51, 51],
+                fillColor: [238, 243, 250],
+                textColor: [15, 15, 15],
             },
             bodyStyles: {
-                fillColor: [245, 240, 232],
-                textColor: [51, 51, 51],
+                fillColor: [255, 255, 255],
+                textColor: [15, 15, 15],
             },
             foot: [[
                 {
@@ -978,10 +963,10 @@ async function exportTranscriptPDF({ transcript, schoolName }) {
             footStyles: {
                 font: "times",
                 fontSize: 9.5,
-                fillColor: [14, 14, 14],
-                textColor: [245, 240, 232],
-                lineColor: [200, 57, 43],
-                lineWidth: 0.4,
+                fillColor: [20, 30, 48],
+                textColor: [255, 255, 255],
+                lineColor: [20, 30, 48],
+                lineWidth: 0.3,
             },
             showFoot: "lastPage",
             margin: { left: 14, right: 14 },
