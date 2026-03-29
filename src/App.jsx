@@ -238,6 +238,7 @@ const api = {
     assignFormTeacherToAllSubjects: (teacherId, classSessionId, setAsFormTeacher = true) =>
         apiFetch(`/teachers/${teacherId}/assign/class-session/${classSessionId}/all-subjects?setAsFormTeacher=${setAsFormTeacher}`, { method: "POST" }),
     bulkAssignTeacherToSubjects: (teacherId, classSubjectIds) => apiFetch(`/teachers/${teacherId}/assign/subjects/bulk`, { method: "POST", body: JSON.stringify({ classSubjectIds }), }),
+    reactivateUser: (userId) => apiFetch(`/schools/users/${userId}/reactivate`, { method: "PATCH" }),
 
     // Students
     getStudents: (q = "", page = 0, size = 20) => apiFetch(`/students?q=${encodeURIComponent(q)}&page=${page}&size=${size}`),
@@ -2416,13 +2417,12 @@ function TeachersPage({ user }) {
     const [sessions, setSessions] = useState([]);
     const [classSessions, setClassSessions] = useState([]);
     const [classSubjects, setClassSubjects] = useState([]);
-    // CHANGE 2: selectedSubjectIds (array) replaces classSubjectId (single string)
     const [assignForm, setAssignForm] = useState({
         classSessionId: "", selectedSubjectIds: [], isFormTeacher: false,
-        reassign: false, setAsFormTeacher: true
+        reassign: false, setAsFormTeacher: true,
     });
     const [assigning, setAssigning] = useState(false);
-    const [createUserForm, setCreateUserForm] = useState({ password: "", profileId: null });
+    const [createUserForm, setCreateUserForm] = useState({ password: "" });
     const [showCreateUser, setShowCreateUser] = useState(null);
     const [viewTeacher, setViewTeacher] = useState(null);
     const [viewTeacherLoading, setViewTeacherLoading] = useState(false);
@@ -2469,19 +2469,30 @@ function TeachersPage({ user }) {
         setCreating(false);
     };
 
+    // FIX 2: always clear classSessions + classSubjects when closing the modal
+    const closeAssignModal = () => {
+        setShowAssign(null);
+        setClassSessions([]);
+        setClassSubjects([]);
+        setAssignForm({
+            classSessionId: "", selectedSubjectIds: [], isFormTeacher: false,
+            reassign: false, setAsFormTeacher: true,
+        });
+    };
+
     const loadClassSessions = async (sessionId) => {
-        if (!sessionId) return;
+        if (!sessionId) { setClassSessions([]); return; }
         const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
         setClassSessions(r.data || []);
     };
 
     const loadClassSubjects = async (classSessionId) => {
-        if (!classSessionId) return;
+        if (!classSessionId) { setClassSubjects([]); return; }
         const r = await api.getClassSubjects(classSessionId).catch(() => ({ data: [] }));
         setClassSubjects(r.data || []);
     };
 
-    // CHANGE 4: bulk subject assignment — uses api.bulkAssignTeacherToSubjects
+    // Assign specific subjects (bulk or reassign)
     const handleAssign = async () => {
         setAssigning(true);
         try {
@@ -2492,38 +2503,34 @@ function TeachersPage({ user }) {
             }
             if (assignForm.selectedSubjectIds.length > 0) {
                 if (assignForm.reassign) {
-                    // Force-reassign each selected subject one by one (PUT)
                     for (const id of assignForm.selectedSubjectIds) {
                         await api.reassignTeacherToSubject(showAssign.id, id);
                     }
                 } else {
-                    // Bulk assign — skips subjects already owned by a different teacher
                     const r = await api.bulkAssignTeacherToSubjects(
                         showAssign.id, assignForm.selectedSubjectIds
                     );
                     if (r.data?.skippedOtherTeacher > 0) {
                         toast.warn(
                             `${r.data.skippedOtherTeacher} subject(s) skipped — already have teachers: ` +
-                            `${r.data.skippedSubjectNames.join(", ")}. ` +
-                            `Tick "force reassign" to override.`
+                            `${r.data.skippedSubjectNames.join(", ")}. Tick "force reassign" to override.`
                         );
                     }
                 }
             }
             toast.success("Teacher assigned");
-            setShowAssign(null);
+            closeAssignModal();
         } catch (e) { toast.error(e.message); }
         setAssigning(false);
     };
 
+    // Assign all subjects (primary school form teacher)
     const handleAssignAll = async () => {
         if (!assignForm.classSessionId) return;
         setAssigning(true);
         try {
             const r = await api.assignFormTeacherToAllSubjects(
-                showAssign.id,
-                assignForm.classSessionId,
-                assignForm.setAsFormTeacher ?? true,
+                showAssign.id, assignForm.classSessionId, assignForm.setAsFormTeacher ?? true,
             );
             const { assigned, alreadyOwned, skippedOtherTeacher, skippedSubjectNames } = r.data;
             if (skippedOtherTeacher > 0) {
@@ -2537,21 +2544,40 @@ function TeachersPage({ user }) {
                     (alreadyOwned > 0 ? ` (${alreadyOwned} already owned)` : "") + "."
                 );
             }
-            setShowAssign(null);
-        } catch (e) {
-            toast.error(e.message);
-        }
+            closeAssignModal();
+        } catch (e) { toast.error(e.message); }
         setAssigning(false);
     };
 
-    const handleDeactivateTeacherUser = async (teacher) => {
+    // FIX 1: Unassign teacher from a specific subject, then refresh the subject list
+    const handleUnassignSubject = async (classSubjectId, subjectName) => {
         try {
-            const r = await api.getSchoolUsers(user.schoolId);
-            const users = r.data || [];
-            const match = users.find(u => u.email === teacher.email);
-            if (!match) { toast.warn("No login account found for this teacher"); return; }
-            await api.deactivateUser(match.id);
-            toast.success("User deactivated");
+            await api.unassignTeacherFromSubject(showAssign.id, classSubjectId);
+            toast.success(`Unassigned from ${subjectName}`);
+            // Refresh the subject list so the unassigned subject shows no teacher
+            if (assignForm.classSessionId) {
+                const r = await api.getClassSubjects(assignForm.classSessionId).catch(() => ({ data: [] }));
+                setClassSubjects(r.data || []);
+            }
+            // Remove from selected set if it was ticked
+            setAssignForm(f => ({
+                ...f,
+                selectedSubjectIds: f.selectedSubjectIds.filter(id => id !== classSubjectId),
+            }));
+        } catch (e) { toast.error(e.message); }
+    };
+
+    // FIX 3: Deactivate/reactivate using the userId from TeacherSummary
+    const handleToggleUserStatus = async (teacher) => {
+        if (!teacher.userId) { toast.warn("No login account linked to this teacher."); return; }
+        try {
+            if (teacher.accountStatus === "ACTIVE") {
+                await api.deactivateUser(teacher.userId);
+                toast.success(`${teacher.surname}'s account deactivated`);
+            } else {
+                await api.reactivateUser(teacher.userId);
+                toast.success(`${teacher.surname}'s account reactivated`);
+            }
             load();
         } catch (e) { toast.error(e.message); }
     };
@@ -2569,13 +2595,6 @@ function TeachersPage({ user }) {
         setViewTeacherLoading(false);
     };
 
-    const handleUnassign = async (teacherId, classSubjectId) => {
-        try {
-            await api.unassignTeacherFromSubject(teacherId, classSubjectId);
-            toast.success("Teacher unassigned from subject");
-        } catch (e) { toast.error(e.message); }
-    };
-
     return (
         <div className="fade-up">
             <SectionHeader title="Teachers" subtitle={`${teachers.length} registered teachers`}
@@ -2587,18 +2606,37 @@ function TeachersPage({ user }) {
                         { label: "Name", render: r => <span style={{ fontWeight: 600 }}>{r.surname}, {r.otherNames}</span> },
                         { label: "Email", render: r => r.email || <span style={{ color: "var(--text-3)" }}>—</span> },
                         {
+                            // FIX 3: status badge
+                            label: "Status", render: r => {
+                                if (!r.userId) return <Badge color="default">No account</Badge>;
+                                const color = r.accountStatus === "ACTIVE" ? "green"
+                                    : r.accountStatus === "INACTIVE" ? "red" : "warn";
+                                return <Badge color={color}>{r.accountStatus}</Badge>;
+                            }
+                        },
+                        {
                             label: "Actions", render: r => (
                                 <div style={{ display: "flex", gap: 8 }}>
                                     <Btn size="sm" variant="ghost" onClick={() => handleViewTeacher(r.id)}>View</Btn>
                                     <Btn size="sm" variant="ghost" onClick={() => {
                                         setShowAssign(r);
-                                        // CHANGE 3: reset selectedSubjectIds, not classSubjectId
+                                        setClassSessions([]);
+                                        setClassSubjects([]);
                                         setAssignForm({
-                                            classSessionId: "", selectedSubjectIds: [],
-                                            isFormTeacher: false, reassign: false, setAsFormTeacher: true
+                                            classSessionId: "", selectedSubjectIds: [], isFormTeacher: false,
+                                            reassign: false, setAsFormTeacher: true,
                                         });
                                     }}>Assign</Btn>
-                                    <Btn size="sm" variant="danger" onClick={() => handleDeactivateTeacherUser(r)}>Deactivate</Btn>
+                                    {/* FIX 3: toggle button text based on current status */}
+                                    {r.userId && (
+                                        <Btn
+                                            size="sm"
+                                            variant={r.accountStatus === "ACTIVE" ? "danger" : "success"}
+                                            onClick={() => handleToggleUserStatus(r)}
+                                        >
+                                            {r.accountStatus === "ACTIVE" ? "Deactivate" : "Activate"}
+                                        </Btn>
+                                    )}
                                 </div>
                             )
                         },
@@ -2608,6 +2646,7 @@ function TeachersPage({ user }) {
                 />
             </Card>
 
+            {/* Register Teacher modal */}
             <Modal open={showCreate} onClose={() => setShowCreate(false)} title="Register Teacher">
                 <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
                     <Input label="Surname" value={form.surname} onChange={e => setForm(f => ({ ...f, surname: e.target.value }))} />
@@ -2620,6 +2659,7 @@ function TeachersPage({ user }) {
                 </div>
             </Modal>
 
+            {/* Create Login Account modal */}
             <Modal open={!!showCreateUser} onClose={() => setShowCreateUser(null)} title="Create Login Account">
                 <div style={{ padding: "12px 14px", background: "var(--accent-2-dim)", borderRadius: "var(--radius)", marginBottom: 16, fontSize: 13, color: "var(--accent-2)" }}>
                     ✓ Teacher profile created (ID: {showCreateUser?.teacherId}). Now create their login account.
@@ -2636,16 +2676,15 @@ function TeachersPage({ user }) {
                 </div>
             </Modal>
 
-            <Modal open={!!showAssign} onClose={() => setShowAssign(null)} title={`Assign: ${showAssign?.surname || ""}`} width={520}>
+            {/* Assign modal — FIX 2: uses closeAssignModal to clear state on close */}
+            <Modal open={!!showAssign} onClose={closeAssignModal} title={`Assign: ${showAssign?.surname || ""}`} width={540}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
 
-                    {/* ── Session selector ── */}
                     <Select label="Session" onChange={e => { loadClassSessions(e.target.value); }}>
                         <option value="">Select session</option>
                         {sessions.map(s => <option key={s.id} value={s.id}>{s.sessionName}</option>)}
                     </Select>
 
-                    {/* ── Class-session + form teacher flag ── */}
                     <div style={{ display: "flex", gap: 10 }}>
                         <Select label="Class" style={{ flex: 1 }} value={assignForm.classSessionId}
                             onChange={e => {
@@ -2668,13 +2707,11 @@ function TeachersPage({ user }) {
                         </div>
                     </div>
 
-                    {/* ── Assign All Subjects — primary school shortcut ── */}
+                    {/* Primary school shortcut */}
                     {assignForm.classSessionId && (
                         <div style={{
-                            padding: "14px 16px",
-                            background: "var(--accent-dim)",
-                            border: "1px solid rgba(79,142,247,0.3)",
-                            borderRadius: "var(--radius)",
+                            padding: "14px 16px", background: "var(--accent-dim)",
+                            border: "1px solid rgba(79,142,247,0.3)", borderRadius: "var(--radius)",
                             display: "flex", flexDirection: "column", gap: 10,
                         }}>
                             <div>
@@ -2683,7 +2720,7 @@ function TeachersPage({ user }) {
                                 </div>
                                 <div style={{ fontSize: 12, color: "var(--text-2)", lineHeight: 1.5 }}>
                                     Assigns this teacher to every unowned subject in the class.
-                                    Subjects already assigned to a specialist teacher are skipped.
+                                    Subjects already assigned to a specialist teacher are preserved.
                                 </div>
                             </div>
                             <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -2700,39 +2737,43 @@ function TeachersPage({ user }) {
                         </div>
                     )}
 
-                    {/* ── Divider ── */}
+                    {/* Divider */}
                     {assignForm.classSessionId && classSubjects.length > 0 && (
                         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                             <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
                             <span style={{ fontSize: 11, color: "var(--text-3)", whiteSpace: "nowrap" }}>
-                                or assign specific subjects
+                                or assign / unassign specific subjects
                             </span>
                             <div style={{ flex: 1, height: 1, background: "var(--border)" }} />
                         </div>
                     )}
 
-                    {/* CHANGE 5: multi-select checkbox list replaces single <Select> */}
+                    {/* FIX 1 + 4: multi-select list with per-subject unassign button */}
                     {classSubjects.length > 0 && (
                         <div>
                             <label style={{
                                 fontSize: 12, fontWeight: 500, color: "var(--text-2)",
                                 letterSpacing: "0.03em", display: "block", marginBottom: 6,
                             }}>
-                                Subjects (select one or more)
+                                Subjects
                             </label>
                             <div style={{
-                                maxHeight: 200, overflowY: "auto",
+                                maxHeight: 220, overflowY: "auto",
                                 display: "flex", flexDirection: "column", gap: 2,
-                                background: "var(--bg-2)", borderRadius: "var(--radius)", padding: "8px 12px",
+                                background: "var(--bg-2)", borderRadius: "var(--radius)", padding: "6px 10px",
                             }}>
                                 {classSubjects.map(cs => {
                                     const checked = assignForm.selectedSubjectIds.includes(cs.id);
+                                    const ownedByThisTeacher = cs.teacherName &&
+                                        // best-effort match — works when teacher name is populated
+                                        showAssign && cs.teacherId === showAssign.id;
+                                    const hasOtherTeacher = cs.teacherName && !ownedByThisTeacher;
                                     return (
-                                        <label key={cs.id} style={{
+                                        <div key={cs.id} style={{
                                             display: "flex", alignItems: "center", gap: 10,
-                                            fontSize: 13, cursor: "pointer", padding: "6px 0",
-                                            borderBottom: "1px solid var(--border)",
+                                            padding: "7px 4px", borderBottom: "1px solid var(--border)",
                                         }}>
+                                            {/* Checkbox to select for (re)assignment */}
                                             <input type="checkbox" checked={checked}
                                                 onChange={() => setAssignForm(f => ({
                                                     ...f,
@@ -2740,24 +2781,34 @@ function TeachersPage({ user }) {
                                                         ? f.selectedSubjectIds.filter(id => id !== cs.id)
                                                         : [...f.selectedSubjectIds, cs.id],
                                                 }))} />
-                                            <span style={{ flex: 1 }}>{cs.subjectName}</span>
-                                            {cs.teacherName && (
+                                            <span style={{ flex: 1, fontSize: 13 }}>{cs.subjectName}</span>
+                                            {/* Current teacher name badge */}
+                                            {cs.teacherName ? (
                                                 <span style={{ fontSize: 11, color: "var(--text-3)" }}>
                                                     {cs.teacherName}
                                                 </span>
+                                            ) : (
+                                                <span style={{ fontSize: 11, color: "var(--accent-2)", opacity: 0.7 }}>
+                                                    unassigned
+                                                </span>
                                             )}
-                                        </label>
+                                            {/* FIX 1: Unassign button — only shown when subject has a teacher */}
+                                            {cs.teacherName && (
+                                                <Btn size="sm" variant="danger"
+                                                    onClick={() => handleUnassignSubject(cs.id, cs.subjectName)}>
+                                                    Unassign
+                                                </Btn>
+                                            )}
+                                        </div>
                                     );
                                 })}
                             </div>
 
-                            {/* Reassign toggle — only visible when subjects are selected */}
                             {assignForm.selectedSubjectIds.length > 0 && (
                                 <label style={{
                                     display: "flex", alignItems: "center", gap: 8, fontSize: 12,
                                     color: "var(--text-2)", cursor: "pointer", marginTop: 8,
-                                    padding: "8px 12px", background: "var(--bg-2)",
-                                    borderRadius: "var(--radius)",
+                                    padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)",
                                 }}>
                                     <input type="checkbox" checked={assignForm.reassign}
                                         onChange={e => setAssignForm(f => ({ ...f, reassign: e.target.checked }))} />
@@ -2769,15 +2820,15 @@ function TeachersPage({ user }) {
                 </div>
 
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 24 }}>
-                    <Btn variant="ghost" onClick={() => setShowAssign(null)}>Cancel</Btn>
-                    {/* CHANGE 6: disabled condition updated */}
+                    <Btn variant="ghost" onClick={closeAssignModal}>Cancel</Btn>
                     <Btn loading={assigning} onClick={handleAssign}
                         disabled={!assignForm.classSessionId && assignForm.selectedSubjectIds.length === 0}>
-                        Assign
+                        Assign Selected
                     </Btn>
                 </div>
             </Modal>
 
+            {/* View Teacher modal */}
             <Modal open={!!viewTeacher} onClose={() => setViewTeacher(null)}
                 title={viewTeacher?.surname ? `${viewTeacher.surname}, ${viewTeacher.otherNames}` : "Teacher Details"}
                 width={460}>
