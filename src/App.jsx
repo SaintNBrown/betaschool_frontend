@@ -830,6 +830,50 @@ const gradeScore = (score) => {
     return "F";
 };
 
+const ModalLoader = ({ rows = 4, showLabel = true }) => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "8px 0" }}>
+        {showLabel && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                <Spinner size={14} color="var(--accent)" />
+                <span style={{ fontSize: 12, color: "var(--text-3)", fontWeight: 500 }}>Loading…</span>
+            </div>
+        )}
+        {Array(rows).fill(0).map((_, i) => (
+            <div key={i} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <div className="skeleton" style={{ height: 14, width: `${55 + (i % 3) * 15}%`, borderRadius: 6 }} />
+                <div className="skeleton" style={{ height: 14, width: "18%", borderRadius: 6, opacity: 0.6 }} />
+            </div>
+        ))}
+    </div>
+);
+
+const SelectLoader = ({ label }) => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {label && <label style={{ fontSize: 12, fontWeight: 500, color: "var(--text-2)", letterSpacing: "0.03em" }}>{label}</label>}
+        <div style={{
+            width: "100%", height: 42, background: "var(--bg-2)", border: "1px solid var(--border)",
+            borderRadius: "var(--radius)", display: "flex", alignItems: "center", gap: 10, padding: "0 14px",
+        }}>
+            <Spinner size={12} color="var(--text-3)" />
+            <div className="skeleton" style={{ height: 12, width: "55%", borderRadius: 4 }} />
+        </div>
+    </div>
+);
+
+const ChecklistLoader = ({ rows = 5 }) => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 2, background: "var(--bg-2)", borderRadius: "var(--radius)", padding: "6px 10px" }}>
+        {Array(rows).fill(0).map((_, i) => (
+            <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 4px", borderBottom: i < rows - 1 ? "1px solid var(--border)" : "none" }}>
+                <div className="skeleton" style={{ width: 14, height: 14, borderRadius: 3, flexShrink: 0 }} />
+                <div className="skeleton" style={{ height: 12, width: `${45 + (i % 4) * 12}%`, borderRadius: 4 }} />
+                <div className="skeleton" style={{ height: 12, width: "20%", borderRadius: 4, marginLeft: "auto", opacity: 0.5 }} />
+            </div>
+        ))}
+    </div>
+);
+
+
+
 // ─────────────────────────────────────────────
 // PDF EXPORT UTILITY
 // ─────────────────────────────────────────────
@@ -1750,6 +1794,7 @@ function SessionsPage({ user }) {
     const [expanded, setExpanded] = useState(null);
     const [classSessions, setClassSessions] = useState({});
     const [classes, setClasses] = useState([]);
+    const [loadingSessionId, setLoadingSessionId] = useState(null);
     const toast = useToast();
 
     const load = async () => {
@@ -1776,8 +1821,10 @@ function SessionsPage({ user }) {
 
     const loadClassSessions = async (sessionId) => {
         if (classSessions[sessionId]) return;
+        setLoadingSessionId(sessionId);
         const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
         setClassSessions(prev => ({ ...prev, [sessionId]: r.data || [] }));
+        setLoadingSessionId(null);
     };
 
     const handleOpenClass = async (sessionId, classId) => {
@@ -1824,10 +1871,20 @@ function SessionsPage({ user }) {
                                             </Select>
                                         </div>
                                         <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                                            {(classSessions[s.id] || []).length === 0 ? <span style={{ fontSize: 13, color: "var(--text-3)" }}>No classes assigned yet</span> :
+                                            {loadingSessionId === s.id ? (
+                                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                                    <Spinner size={12} color="var(--text-3)" />
+                                                    <span style={{ fontSize: 12, color: "var(--text-3)" }}>Loading classes…</span>
+                                                </div>
+                                            ) : (classSessions[s.id] || []).length === 0 ? (
+                                                <span style={{ fontSize: 13, color: "var(--text-3)" }}>No classes assigned yet</span>
+                                            ) : (
                                                 (classSessions[s.id] || []).map(cs => (
-                                                    <div key={cs.id} style={{ padding: "6px 10px", background: "var(--bg-3)", border: "1px solid var(--border)", borderRadius: 99, fontSize: 12, fontWeight: 500 }}>{cs.className}</div>
-                                                ))}
+                                                    <div key={cs.id} style={{ padding: "6px 10px", background: "var(--bg-3)", border: "1px solid var(--border)", borderRadius: 99, fontSize: 12, fontWeight: 500 }}>
+                                                        {cs.className}
+                                                    </div>
+                                                ))
+                                            )}
                                         </div>
                                     </div>
                                 )}
@@ -1863,6 +1920,7 @@ function ClassesPage() {
     const [subjects, setSubjects] = useState([]);
     const [students, setStudents] = useState([]);
     const [activeTab, setActiveTab] = useState("subjects");
+    const [loadingClassDetails, setLoadingClassDetails] = useState(false);
     const toast = useToast();
 
     const load = async () => {
@@ -1885,12 +1943,20 @@ function ClassesPage() {
 
     const loadClassDetails = async (cls, session) => {
         if (!session || !session.id) return;
+        setLoadingClassDetails(true);
         const r = await api.getClassSessions(session.id).catch(() => ({ data: [] }));
         const cs = (r.data || []).find(x => Number(x.classId) === Number(cls.id));
-        if (!cs) { toast.warn("This class hasn't been opened in the current session yet."); return; }
-        const [subj, tm, stu] = await Promise.all([api.getClassSubjects(cs.id), api.getTerms(cs.id), api.getStudentsByClass(cs.id)]);
-        setClassSubjects(subj.data || []); setTerms(tm.data || []); setStudents(stu.data || []);
+        if (!cs) { toast.warn("This class hasn't been opened in the current session yet."); setLoadingClassDetails(false); return; }
+        const [subj, tm, stu] = await Promise.all([
+            api.getClassSubjects(cs.id),
+            api.getTerms(cs.id),
+            api.getStudentsByClass(cs.id),
+        ]);
+        setClassSubjects(subj.data || []);
+        setTerms(tm.data || []);
+        setStudents(stu.data || []);
         setSelectedClass({ ...cls, classSessionId: cs.id });
+        setLoadingClassDetails(false);
         setShowClassDetail(true);
     };
 
@@ -1946,54 +2012,61 @@ function ClassesPage() {
                                 <button key={tab} onClick={() => setActiveTab(tab)} style={{ padding: "7px 16px", borderRadius: 8, border: "none", cursor: "pointer", background: activeTab === tab ? "var(--bg-1)" : "transparent", color: activeTab === tab ? "var(--text)" : "var(--text-2)", fontSize: 13, fontWeight: activeTab === tab ? 600 : 400, textTransform: "capitalize", fontFamily: "var(--font-body)", whiteSpace: "nowrap", minHeight: 36 }}>{tab}</button>
                             ))}
                         </div>
-                        {activeTab === "subjects" && (
-                            <div>
-                                <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-                                    <Select style={{ flex: 1, minWidth: 160, height: 36, fontSize: 12 }} onChange={e => { if (e.target.value) handleAddSubject(e.target.value, false); }}>
-                                        <option value="">+ Compulsory subject</option>
-                                        {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                                    </Select>
-                                    <Select style={{ flex: 1, minWidth: 160, height: 36, fontSize: 12 }} onChange={e => { if (e.target.value) handleAddSubject(e.target.value, true); }}>
-                                        <option value="">+ Elective subject</option>
-                                        {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
-                                    </Select>
-                                </div>
-                                <Table columns={[
-                                    { label: "Subject", render: r => <span style={{ fontWeight: 500 }}>{r.subjectName}</span> },
-                                    { label: "Type", render: r => <Badge color={r.isElective ? "warn" : "blue"}>{r.isElective ? "Elective" : "Compulsory"}</Badge> },
-                                    { label: "Teacher", render: r => r.teacherName || <span style={{ color: "var(--text-3)" }}>Unassigned</span> },
-                                    { label: "Toggle", render: r => <Btn size="sm" variant="ghost" onClick={() => handleToggleSubjectType(r.id, r.isElective)}>→ {r.isElective ? "Compulsory" : "Elective"}</Btn> },
-                                ]} data={classSubjects} emptyMsg="No subjects added yet" />
-                            </div>
-                        )}
-                        {activeTab === "terms" && (
-                            <div>
-                                <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-                                    {[1, 2, 3].filter(n => !terms.find(t => t.termNumber === n)).map(n => (
-                                        <Btn key={n} size="sm" variant="ghost" onClick={() => handleCreateTerm(n)}>+ Term {n}</Btn>
-                                    ))}
-                                </div>
-                                {terms.length === 0 ? <EmptyState icon="📅" title="No terms created" desc="Create up to 3 terms" /> :
-                                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-                                        {terms.map(t => <Card key={t.id} style={{ flex: "1 1 120px", textAlign: "center", padding: 16 }}>
-                                            <div style={{ fontSize: 24, fontWeight: 800, color: "var(--accent)" }}>T{t.termNumber}</div>
-                                            <div style={{ fontSize: 13, fontWeight: 600 }}>Term {t.termNumber}</div>
-                                        </Card>)}
-                                    </div>}
-                            </div>
-                        )}
-                        {activeTab === "students" && (
-                            <div>
-                                <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 12 }}>{students.length} students enrolled</p>
-                                <Table columns={[
-                                    { label: "Name", render: r => <span style={{ fontWeight: 500 }}>{r.fullName || `${r.surname}, ${r.otherNames}`}</span> },
-                                    { label: "Email", render: r => r.email || <span style={{ color: "var(--text-3)" }}>—</span> },
-                                ]} data={students} emptyMsg="No students enrolled" />
-                            </div>
+                        {loadingClassDetails ? (
+                            <ModalLoader rows={5} />
+                        ) : (
+                            <>
+                                {activeTab === "subjects" && (
+                                    <div>
+                                        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+                                            <Select style={{ flex: 1, minWidth: 160, height: 36, fontSize: 12 }} onChange={e => { if (e.target.value) handleAddSubject(e.target.value, false); }}>
+                                                <option value="">+ Compulsory subject</option>
+                                                {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                            </Select>
+                                            <Select style={{ flex: 1, minWidth: 160, height: 36, fontSize: 12 }} onChange={e => { if (e.target.value) handleAddSubject(e.target.value, true); }}>
+                                                <option value="">+ Elective subject</option>
+                                                {subjects.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                                            </Select>
+                                        </div>
+                                        <Table columns={[
+                                            { label: "Subject", render: r => <span style={{ fontWeight: 500 }}>{r.subjectName}</span> },
+                                            { label: "Type", render: r => <Badge color={r.isElective ? "warn" : "blue"}>{r.isElective ? "Elective" : "Compulsory"}</Badge> },
+                                            { label: "Teacher", render: r => r.teacherName || <span style={{ color: "var(--text-3)" }}>Unassigned</span> },
+                                            { label: "Toggle", render: r => <Btn size="sm" variant="ghost" onClick={() => handleToggleSubjectType(r.id, r.isElective)}>→ {r.isElective ? "Compulsory" : "Elective"}</Btn> },
+                                        ]} data={classSubjects} emptyMsg="No subjects added yet" />
+                                    </div>
+                                )}
+                                {activeTab === "terms" && (
+                                    <div>
+                                        <div style={{ display: "flex", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
+                                            {[1, 2, 3].filter(n => !terms.find(t => t.termNumber === n)).map(n => (
+                                                <Btn key={n} size="sm" variant="ghost" onClick={() => handleCreateTerm(n)}>+ Term {n}</Btn>
+                                            ))}
+                                        </div>
+                                        {terms.length === 0 ? <EmptyState icon="📅" title="No terms created" desc="Create up to 3 terms" /> :
+                                            <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                                                {terms.map(t => <Card key={t.id} style={{ flex: "1 1 120px", textAlign: "center", padding: 16 }}>
+                                                    <div style={{ fontSize: 24, fontWeight: 800, color: "var(--accent)" }}>T{t.termNumber}</div>
+                                                    <div style={{ fontSize: 13, fontWeight: 600 }}>Term {t.termNumber}</div>
+                                                </Card>)}
+                                            </div>}
+                                    </div>
+                                )}
+                                {activeTab === "students" && (
+                                    <div>
+                                        <p style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 12 }}>{students.length} students enrolled</p>
+                                        <Table columns={[
+                                            { label: "Name", render: r => <span style={{ fontWeight: 500 }}>{r.fullName || `${r.surname}, ${r.otherNames}`}</span> },
+                                            { label: "Email", render: r => r.email || <span style={{ color: "var(--text-3)" }}>—</span> },
+                                        ]} data={students} emptyMsg="No students enrolled" />
+                                    </div>
+                                )}
+                            </>
                         )}
                     </div>
-                )}
-            </Modal>
+                )
+                }
+            </Modal >
 
             <Modal open={showCreate} onClose={() => setShowCreate(false)} title="Create New Class">
                 <Input label="Class Name" value={newName} onChange={e => setNewName(e.target.value)} placeholder="e.g. JSS 1, SS 3A" />
@@ -2002,7 +2075,7 @@ function ClassesPage() {
                     <Btn loading={creating} onClick={handleCreate}>Create Class</Btn>
                 </div>
             </Modal>
-        </div>
+        </div >
     );
 }
 
@@ -2074,6 +2147,8 @@ function TeachersPage({ user }) {
     const [showCreateUser, setShowCreateUser] = useState(null);
     const [viewTeacher, setViewTeacher] = useState(null);
     const [viewTeacherLoading, setViewTeacherLoading] = useState(false);
+    const [loadingClassSessions, setLoadingClassSessions] = useState(false);
+    const [loadingClassSubjects, setLoadingClassSubjects] = useState(false);
     const toast = useToast();
 
     const load = async () => {
@@ -2107,18 +2182,28 @@ function TeachersPage({ user }) {
         setCreating(false);
     };
 
-    const closeAssignModal = () => { setShowAssign(null); setClassSessions([]); setClassSubjects([]); setAssignForm({ classSessionId: "", selectedSubjectIds: [], isFormTeacher: false, reassign: false, setAsFormTeacher: true }); };
-
+    const closeAssignModal = () => {
+        setShowAssign(null);
+        setClassSessions([]);
+        setClassSubjects([]);
+        setLoadingClassSessions(false);
+        setLoadingClassSubjects(false);
+        setAssignForm({ classSessionId: "", selectedSubjectIds: [], isFormTeacher: false, reassign: false, setAsFormTeacher: true });
+    };
     const loadClassSessions = async (sessionId) => {
         if (!sessionId) { setClassSessions([]); return; }
+        setLoadingClassSessions(true);
         const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
         setClassSessions(r.data || []);
+        setLoadingClassSessions(false);
     };
 
     const loadClassSubjects = async (classSessionId) => {
         if (!classSessionId) { setClassSubjects([]); return; }
+        setLoadingClassSubjects(true);
         const r = await api.getClassSubjects(classSessionId).catch(() => ({ data: [] }));
         setClassSubjects(r.data || []);
+        setLoadingClassSubjects(false);
     };
 
     const handleAssign = async () => {
@@ -2230,10 +2315,22 @@ function TeachersPage({ user }) {
                     </Select>
                     <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
                         <div style={{ flex: 1, minWidth: 160 }}>
-                            <Select label="Class" value={assignForm.classSessionId} onChange={e => { setAssignForm(f => ({ ...f, classSessionId: e.target.value, selectedSubjectIds: [] })); loadClassSubjects(e.target.value); }}>
-                                <option value="">Select class</option>
-                                {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}{cs.sessionName ? ` — ${cs.sessionName}` : ""}</option>)}
-                            </Select>
+                            {loadingClassSessions ? (
+                                <SelectLoader label="Class" />
+                            ) : (
+                                <Select label="Class" value={assignForm.classSessionId}
+                                    onChange={e => {
+                                        setAssignForm(f => ({ ...f, classSessionId: e.target.value, selectedSubjectIds: [] }));
+                                        loadClassSubjects(e.target.value);
+                                    }}>
+                                    <option value="">Select class</option>
+                                    {classSessions.map(cs => (
+                                        <option key={cs.id} value={cs.id}>
+                                            {cs.className}{cs.sessionName ? ` — ${cs.sessionName}` : ""}
+                                        </option>
+                                    ))}
+                                </Select>
+                            )}
                         </div>
                         <div style={{ display: "flex", flexDirection: "column", justifyContent: "flex-end" }}>
                             <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, color: "var(--text-2)", cursor: "pointer", height: 42 }}>
@@ -2257,25 +2354,42 @@ function TeachersPage({ user }) {
                         </div>
                     )}
 
-                    {classSubjects.length > 0 && (
+                    {(loadingClassSubjects || classSubjects.length > 0) && (
                         <div>
-                            <label style={{ fontSize: 12, fontWeight: 500, color: "var(--text-2)", letterSpacing: "0.03em", display: "block", marginBottom: 6 }}>Specific Subjects</label>
-                            <div style={{ maxHeight: 200, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2, background: "var(--bg-2)", borderRadius: "var(--radius)", padding: "6px 10px" }}>
-                                {classSubjects.map(cs => {
-                                    const checked = assignForm.selectedSubjectIds.includes(cs.id);
-                                    return (
-                                        <div key={cs.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 4px", borderBottom: "1px solid var(--border)", flexWrap: "wrap" }}>
-                                            <input type="checkbox" checked={checked} onChange={() => setAssignForm(f => ({ ...f, selectedSubjectIds: checked ? f.selectedSubjectIds.filter(id => id !== cs.id) : [...f.selectedSubjectIds, cs.id] }))} />
-                                            <span style={{ flex: 1, fontSize: 13, minWidth: 80 }}>{cs.subjectName}</span>
-                                            {cs.teacherName && <span style={{ fontSize: 11, color: "var(--text-3)" }}>{cs.teacherName}</span>}
-                                            {cs.teacherName && <Btn size="sm" variant="danger" onClick={() => handleUnassignSubject(cs.id, cs.subjectName)}>Unassign</Btn>}
-                                        </div>
-                                    );
-                                })}
-                            </div>
-                            {assignForm.selectedSubjectIds.length > 0 && (
+                            <label style={{ fontSize: 12, fontWeight: 500, color: "var(--text-2)", letterSpacing: "0.03em", display: "block", marginBottom: 6 }}>
+                                Specific Subjects
+                            </label>
+                            {loadingClassSubjects ? (
+                                <ChecklistLoader rows={5} />
+                            ) : (
+                                <div style={{ maxHeight: 200, overflowY: "auto", display: "flex", flexDirection: "column", gap: 2, background: "var(--bg-2)", borderRadius: "var(--radius)", padding: "6px 10px" }}>
+                                    {classSubjects.map(cs => {
+                                        const checked = assignForm.selectedSubjectIds.includes(cs.id);
+                                        return (
+                                            <div key={cs.id} style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 4px", borderBottom: "1px solid var(--border)", flexWrap: "wrap" }}>
+                                                <input type="checkbox" checked={checked}
+                                                    onChange={() => setAssignForm(f => ({
+                                                        ...f,
+                                                        selectedSubjectIds: checked
+                                                            ? f.selectedSubjectIds.filter(id => id !== cs.id)
+                                                            : [...f.selectedSubjectIds, cs.id],
+                                                    }))} />
+                                                <span style={{ flex: 1, fontSize: 13, minWidth: 80 }}>{cs.subjectName}</span>
+                                                {cs.teacherName && <span style={{ fontSize: 11, color: "var(--text-3)" }}>{cs.teacherName}</span>}
+                                                {cs.teacherName && (
+                                                    <Btn size="sm" variant="danger" onClick={() => handleUnassignSubject(cs.id, cs.subjectName)}>
+                                                        Unassign
+                                                    </Btn>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                            {!loadingClassSubjects && assignForm.selectedSubjectIds.length > 0 && (
                                 <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--text-2)", cursor: "pointer", marginTop: 8, padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)" }}>
-                                    <input type="checkbox" checked={assignForm.reassign} onChange={e => setAssignForm(f => ({ ...f, reassign: e.target.checked }))} />
+                                    <input type="checkbox" checked={assignForm.reassign}
+                                        onChange={e => setAssignForm(f => ({ ...f, reassign: e.target.checked }))} />
                                     Force reassign (PUT) for subjects that already have teachers
                                 </label>
                             )}
@@ -2328,6 +2442,8 @@ function StudentsPage({ user }) {
     const [enrolledSubjectIds, setEnrolledSubjectIds] = useState(new Set());
     const [viewStudent, setViewStudent] = useState(null);
     const [viewStudentLoading, setViewStudentLoading] = useState(false);
+    const [loadingClassSessions, setLoadingClassSessions] = useState(false);
+    const [loadingElectives, setLoadingElectives] = useState(false);
     const toast = useToast();
 
     const load = useCallback(async () => {
@@ -2359,8 +2475,10 @@ function StudentsPage({ user }) {
     };
 
     const loadCSForSession = async (sessionId) => {
+        setLoadingClassSessions(true);
         const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
         setClassSessions(r.data || []);
+        setLoadingClassSessions(false);
     };
 
     const handleCreateUser = async () => {
@@ -2371,12 +2489,17 @@ function StudentsPage({ user }) {
     };
 
     const handleOpenElectives = async (student, classSessionId) => {
+        setShowElectives({ student, classSessionId });
+        setLoadingElectives(true);
         try {
-            const [electives, enrolled] = await Promise.all([api.getElectiveSubjects(classSessionId), api.getStudentSubjects(student.id, classSessionId)]);
+            const [electives, enrolled] = await Promise.all([
+                api.getElectiveSubjects(classSessionId),
+                api.getStudentSubjects(student.id, classSessionId),
+            ]);
             setElectiveSubjects(electives.data || []);
             setEnrolledSubjectIds(new Set((enrolled.data || []).filter(s => s.isElective).map(s => s.classSubjectId)));
-            setShowElectives({ student, classSessionId });
         } catch (e) { toast.error(e.message); }
+        setLoadingElectives(false);
     };
 
     const handleToggleElective = async (classSubjectId) => {
@@ -2459,10 +2582,19 @@ function StudentsPage({ user }) {
                         <option value="">Select session</option>
                         {sessions.map(s => <option key={s.id} value={s.id}>{s.sessionName}</option>)}
                     </Select>
-                    <Select label="Class-Session" value={enrollForm.classSessionId} onChange={e => setEnrollForm(f => ({ ...f, classSessionId: e.target.value }))}>
-                        <option value="">Select class</option>
-                        {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}{cs.sessionName ? ` — ${cs.sessionName}` : ""}</option>)}
-                    </Select>
+                    {loadingClassSessions ? (
+                        <SelectLoader label="Class-Session" />
+                    ) : (
+                        <Select label="Class-Session" value={enrollForm.classSessionId}
+                            onChange={e => setEnrollForm(f => ({ ...f, classSessionId: e.target.value }))}>
+                            <option value="">Select class</option>
+                            {classSessions.map(cs => (
+                                <option key={cs.id} value={cs.id}>
+                                    {cs.className}{cs.sessionName ? ` — ${cs.sessionName}` : ""}
+                                </option>
+                            ))}
+                        </Select>
+                    )}
                     <div style={{ fontSize: 12, color: "var(--text-2)", background: "var(--bg-2)", padding: "10px 12px", borderRadius: "var(--radius)" }}>
                         ℹ Compulsory subjects will be auto-enrolled. Electives must be added separately.
                     </div>
@@ -2476,7 +2608,11 @@ function StudentsPage({ user }) {
 
             <Modal open={!!showElectives} onClose={() => setShowElectives(null)} title={`Electives: ${showElectives?.student?.surname || ""}`} width={480}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 360, overflowY: "auto" }}>
-                    {electiveSubjects.length === 0 ? <EmptyState icon="📚" title="No elective subjects" desc="No elective subjects defined for this class-session" /> :
+                    {loadingElectives ? (
+                        <ModalLoader rows={5} />
+                    ) : electiveSubjects.length === 0 ? (
+                        <EmptyState icon="📚" title="No elective subjects" desc="No elective subjects defined for this class-session" />
+                    ) : (
                         electiveSubjects.map(s => {
                             const isEnrolled = enrolledSubjectIds.has(s.id);
                             return (
@@ -2485,10 +2621,14 @@ function StudentsPage({ user }) {
                                         <div style={{ fontSize: 13, fontWeight: 500 }}>{s.subjectName}</div>
                                         {s.teacherName && <div style={{ fontSize: 11, color: "var(--text-3)" }}>{s.teacherName}</div>}
                                     </div>
-                                    <Btn size="sm" variant={isEnrolled ? "danger" : "success"} onClick={() => handleToggleElective(s.id)}>{isEnrolled ? "Unenroll" : "Enroll"}</Btn>
+                                    <Btn size="sm" variant={isEnrolled ? "danger" : "success"}
+                                        onClick={() => handleToggleElective(s.id)}>
+                                        {isEnrolled ? "Unenroll" : "Enroll"}
+                                    </Btn>
                                 </div>
                             );
-                        })}
+                        })
+                    )}
                 </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowElectives(null)}>Done</Btn>
@@ -2539,6 +2679,9 @@ function ExaminationsPage() {
     const [showEdit, setShowEdit] = useState(null);
     const [editForm, setEditForm] = useState({ examDate: "", examStartTime: "", durationMinutes: "", testMaxScore: "", examMaxScore: "" });
     const [editing, setEditing] = useState(false);
+    const [loadingStudents, setLoadingStudents] = useState(false);
+    const [loadingClassSessions, setLoadingClassSessions] = useState(false);
+    const [loadingTerms, setLoadingTerms] = useState(false);
     const toast = useToast();
 
     useEffect(() => {
@@ -2553,16 +2696,25 @@ function ExaminationsPage() {
 
     const handleSelectSession = async (sessionId) => {
         setSelectedSession(sessionId); setSelectedCS(""); setSelectedTerm(""); setExams([]);
+        setClassSessions([]); setTerms([]); setClassSubjects([]);
         if (!sessionId) return;
+        setLoadingClassSessions(true);
         const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
         setClassSessions(r.data || []);
+        setLoadingClassSessions(false);
     };
 
     const handleSelectCS = async (csId) => {
         setSelectedCS(csId); setSelectedTerm(""); setExams([]); setStudents([]);
+        setTerms([]); setClassSubjects([]);
         if (!csId) return;
-        const [t, subj] = await Promise.all([api.getTerms(csId).catch(() => ({ data: [] })), api.getClassSubjects(csId).catch(() => ({ data: [] }))]);
+        setLoadingTerms(true);
+        const [t, subj] = await Promise.all([
+            api.getTerms(csId).catch(() => ({ data: [] })),
+            api.getClassSubjects(csId).catch(() => ({ data: [] })),
+        ]);
         setTerms(t.data || []); setClassSubjects(subj.data || []);
+        setLoadingTerms(false);
     };
 
     const handleSelectTerm = async (termId) => {
@@ -2607,31 +2759,47 @@ function ExaminationsPage() {
     };
 
     const handleOpenBulk = async (exam) => {
-        setShowBulkResults(exam); setScores({}); setExistingResultIds({});
+        setShowBulkResults(exam);
+        setScores({});
+        setExistingResultIds({});
+        setLoadingStudents(true);
         try {
-            const [studentsRes, existingRes] = await Promise.all([api.getStudentsBySubject(exam.classSubjectId), api.getExistingScores(exam.id)]);
+            const [studentsRes, existingRes] = await Promise.all([
+                api.getStudentsBySubject(exam.classSubjectId),
+                api.getExistingScores(exam.id),
+            ]);
             const enrolled = studentsRes.data || [];
             const examScores = existingRes.data?.examScores || {};
             const resultIds = existingRes.data?.resultIds || {};
-            setStudents(enrolled); setExistingResultIds(resultIds);
+            setStudents(enrolled);
+            setExistingResultIds(resultIds);
             const initial = {};
             enrolled.forEach(s => { initial[s.id] = examScores[s.id] != null ? String(examScores[s.id]) : ""; });
             setScores(initial);
         } catch { toast.error("Failed to load enrolled students"); }
+        setLoadingStudents(false);
     };
 
     const handleOpenBulkTestScores = async (exam) => {
-        setShowBulkTestScores(exam); setTestScores({}); setExistingTestScoreIds({});
+        setShowBulkTestScores(exam);
+        setTestScores({});
+        setExistingTestScoreIds({});
+        setLoadingStudents(true);
         try {
-            const [studentsRes, existingRes] = await Promise.all([api.getStudentsBySubject(exam.classSubjectId), api.getExistingScores(exam.id)]);
+            const [studentsRes, existingRes] = await Promise.all([
+                api.getStudentsBySubject(exam.classSubjectId),
+                api.getExistingScores(exam.id),
+            ]);
             const enrolled = studentsRes.data || [];
             const caScores = existingRes.data?.testScores || {};
             const testScoreIds = existingRes.data?.testScoreIds || {};
-            setStudents(enrolled); setExistingTestScoreIds(testScoreIds);
+            setStudents(enrolled);
+            setExistingTestScoreIds(testScoreIds);
             const initial = {};
             enrolled.forEach(s => { initial[s.id] = caScores[s.id] != null ? String(caScores[s.id]) : ""; });
             setTestScores(initial);
         } catch { toast.error("Failed to load enrolled students"); }
+        setLoadingStudents(false);
     };
 
     const handleBulkSubmit = async () => {
@@ -2681,14 +2849,32 @@ function ExaminationsPage() {
                         <option value="">Select session</option>
                         {sessions.map(s => <option key={s.id} value={s.id}>{s.sessionName}</option>)}
                     </Select>
-                    <Select label="Class" value={selectedCS} onChange={e => handleSelectCS(e.target.value)} disabled={!selectedSession}>
-                        <option value="">Select class</option>
-                        {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}</option>)}
-                    </Select>
-                    <Select label="Term" value={selectedTerm} onChange={e => handleSelectTerm(e.target.value)} disabled={!selectedCS}>
-                        <option value="">Select term</option>
-                        {terms.map(t => <option key={t.id} value={t.id}>Term {t.termNumber}</option>)}
-                    </Select>
+
+                    {loadingClassSessions ? (
+                        <SelectLoader label="Class" />
+                    ) : (
+                        <Select label="Class" value={selectedCS}
+                            onChange={e => handleSelectCS(e.target.value)}
+                            disabled={!selectedSession}>
+                            <option value="">Select class</option>
+                            {classSessions.map(cs => (
+                                <option key={cs.id} value={cs.id}>{cs.className}</option>
+                            ))}
+                        </Select>
+                    )}
+
+                    {loadingTerms ? (
+                        <SelectLoader label="Term" />
+                    ) : (
+                        <Select label="Term" value={selectedTerm}
+                            onChange={e => handleSelectTerm(e.target.value)}
+                            disabled={!selectedCS}>
+                            <option value="">Select term</option>
+                            {terms.map(t => (
+                                <option key={t.id} value={t.id}>Term {t.termNumber}</option>
+                            ))}
+                        </Select>
+                    )}
                 </div>
             </Card>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
@@ -2768,19 +2954,25 @@ function ExaminationsPage() {
                     Exam score — max {effectiveExamMax(showBulkResults)} pts
                 </div>
                 <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {students.map(s => {
-                        const max = effectiveExamMax(showBulkResults);
-                        const raw = parseFloat(scores[s.id]);
-                        return (
-                            <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
-                                <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
-                                <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                                    <Input type="number" placeholder={`0–${max}`} value={scores[s.id] || ""} onChange={e => setScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center" }} />
-                                    {scores[s.id] !== "" && !isNaN(raw) && <Badge color={gradeColor(gradeScore(raw / max * 100))}>{gradeScore(raw / max * 100)}</Badge>}
+                    {loadingStudents ? (
+                        <ModalLoader rows={6} />
+                    ) : students.length === 0 ? (
+                        <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
+                    ) : (
+                        students.map(s => {
+                            const max = effectiveExamMax(showBulkResults); // or effectiveTestMax for CA modal
+                            const raw = parseFloat(scores[s.id]);          // or testScores for CA modal
+                            return (
+                                <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
+                                    <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
+                                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                                        <Input type="number" placeholder={`0–${max}`} value={scores[s.id] || ""} onChange={e => setScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center" }} />
+                                        {scores[s.id] !== "" && !isNaN(raw) && <Badge color={gradeColor(gradeScore(raw / max * 100))}>{gradeScore(raw / max * 100)}</Badge>}
+                                    </div>
                                 </div>
-                            </div>
-                        );
-                    })}
+                            );
+                        })
+                    )}
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulkResults(null)}>Cancel</Btn>
@@ -2977,6 +3169,7 @@ function TimetablesPage() {
     const [publishNotes, setPublishNotes] = useState("");
     const [isUpdating, setIsUpdating] = useState(false);
     const [slots, setSlots] = useState([{ dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: 1 }]);
+    const [loadingClassSessions, setLoadingClassSessions] = useState(false);
     const toast = useToast();
     const { user } = useAuth();
     const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
@@ -3011,8 +3204,10 @@ function TimetablesPage() {
     const handleSelectSession = async (sessionId) => {
         setSelectedSession(sessionId); setSelectedCS(""); setActiveTimetable(null); setHistory([]);
         if (!sessionId) return;
+        setLoadingClassSessions(true);
         const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
         setClassSessions(r.data || []);
+        setLoadingClassSessions(false);
     };
 
     const handleSelectCS = async (csId) => {
@@ -3064,10 +3259,15 @@ function TimetablesPage() {
                         <option value="">Select session</option>
                         {sessions.map(s => <option key={s.id} value={s.id}>{s.sessionName}</option>)}
                     </Select>
-                    <Select label="Class" value={selectedCS} onChange={e => handleSelectCS(e.target.value)} disabled={!selectedSession}>
-                        <option value="">Select class</option>
-                        {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}</option>)}
-                    </Select>
+                    {loadingClassSessions ? (
+                        <SelectLoader label="Class" />
+                    ) : (
+                        <Select label="Class" value={selectedCS}
+                            onChange={e => handleSelectCS(e.target.value)} disabled={!selectedSession}>
+                            <option value="">Select class</option>
+                            {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}</option>)}
+                        </Select>
+                    )}
                 </div>
             </Card>
 
@@ -3312,6 +3512,7 @@ function TeacherResultsPage({ user }) {
     const [showBulkTest, setShowBulkTest] = useState(null);
     const [submitting, setSubmitting] = useState(false);
     const [scoreConfig, setScoreConfig] = useState({ caWeight: 40, examWeight: 60 });
+    const [loadingTerms, setLoadingTerms] = useState(false);
     const toast = useToast();
 
     useEffect(() => {
@@ -3328,9 +3529,12 @@ function TeacherResultsPage({ user }) {
 
     const handleSelectCS = async (csId) => {
         setSelectedCS(csId); setSelectedTerm(""); setExams([]); setStudents([]);
+        setTerms([]);
         if (!csId) return;
+        setLoadingTerms(true);
         const t = await api.getTerms(csId).catch(() => ({ data: [] }));
         setTerms(t.data || []);
+        setLoadingTerms(false);
     };
 
     const handleSelectTerm = async (termId) => {
@@ -3409,12 +3613,23 @@ function TeacherResultsPage({ user }) {
                 <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
                     <Select label="My Class" value={selectedCS} onChange={e => handleSelectCS(e.target.value)}>
                         <option value="">Select class</option>
-                        {teacherClasses.map(c => <option key={c.classSessionId} value={c.classSessionId}>{c.className}</option>)}
+                        {teacherClasses.map(c => (
+                            <option key={c.classSessionId} value={c.classSessionId}>{c.className}</option>
+                        ))}
                     </Select>
-                    <Select label="Term" value={selectedTerm} onChange={e => handleSelectTerm(e.target.value)} disabled={!selectedCS}>
-                        <option value="">Select term</option>
-                        {terms.map(t => <option key={t.id} value={t.id}>Term {t.termNumber}</option>)}
-                    </Select>
+
+                    {loadingTerms ? (
+                        <SelectLoader label="Term" />
+                    ) : (
+                        <Select label="Term" value={selectedTerm}
+                            onChange={e => handleSelectTerm(e.target.value)}
+                            disabled={!selectedCS}>
+                            <option value="">Select term</option>
+                            {terms.map(t => (
+                                <option key={t.id} value={t.id}>Term {t.termNumber}</option>
+                            ))}
+                        </Select>
+                    )}
                 </div>
             </Card>
             {selectedTerm && (
