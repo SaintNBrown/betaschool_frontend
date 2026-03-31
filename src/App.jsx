@@ -860,6 +860,17 @@ const SelectLoader = ({ label }) => (
     </div>
 );
 
+const ScoreInputSkeleton = ({ rows = 6 }) => (
+    <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {Array(rows).fill(0).map((_, i) => (
+            <div key={i} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
+                <div className="skeleton" style={{ height: 13, width: `${40 + (i % 4) * 10}%`, borderRadius: 4 }} />
+                <div className="skeleton" style={{ height: 36, width: 80, borderRadius: "var(--radius)", flexShrink: 0 }} />
+            </div>
+        ))}
+    </div>
+);
+
 const ChecklistLoader = ({ rows = 5 }) => (
     <div style={{ display: "flex", flexDirection: "column", gap: 2, background: "var(--bg-2)", borderRadius: "var(--radius)", padding: "6px 10px" }}>
         {Array(rows).fill(0).map((_, i) => (
@@ -2149,6 +2160,8 @@ function TeachersPage({ user }) {
     const [viewTeacherLoading, setViewTeacherLoading] = useState(false);
     const [loadingClassSessions, setLoadingClassSessions] = useState(false);
     const [loadingClassSubjects, setLoadingClassSubjects] = useState(false);
+    const [viewTeacherClasses, setViewTeacherClasses] = useState([]);
+    const [viewTeacherSubjects, setViewTeacherSubjects] = useState([]);
     const toast = useToast();
 
     const load = async () => {
@@ -2254,9 +2267,25 @@ function TeachersPage({ user }) {
     };
 
     const handleViewTeacher = async (id) => {
-        setViewTeacherLoading(true); setViewTeacher({ id });
-        try { const r = await api.getTeacher(id); setViewTeacher(r.data); }
-        catch (e) { toast.error(e.message); setViewTeacher(null); }
+        setViewTeacherLoading(true);
+        setViewTeacher({ id });
+        setViewTeacherClasses([]);
+        setViewTeacherSubjects([]);
+        try {
+            const r = await api.getTeacher(id);
+            setViewTeacher(r.data);
+            // Fetch current session then load classes + subjects
+            const sessRes = await api.getCurrentSession().catch(() => null);
+            const sessId = sessRes?.data?.id;
+            if (sessId) {
+                const [cls, subj] = await Promise.all([
+                    api.getTeacherClasses(id, sessId).catch(() => ({ data: [] })),
+                    api.getTeacherSubjects(id, sessId).catch(() => ({ data: [] })),
+                ]);
+                setViewTeacherClasses(cls.data || []);
+                setViewTeacherSubjects(subj.data || []);
+            }
+        } catch (e) { toast.error(e.message); setViewTeacher(null); }
         setViewTeacherLoading(false);
     };
 
@@ -2402,19 +2431,63 @@ function TeachersPage({ user }) {
                 </div>
             </Modal>
 
-            <Modal open={!!viewTeacher} onClose={() => setViewTeacher(null)} title={viewTeacher?.surname ? `${viewTeacher.surname}, ${viewTeacher.otherNames}` : "Teacher Details"} width={460}>
-                {viewTeacherLoading ? <div style={{ display: "flex", justifyContent: "center", padding: 40 }}><Spinner size={28} /></div> : viewTeacher && (
-                    <div>
-                        {[["Surname", viewTeacher.surname || "—"], ["Other Names", viewTeacher.otherNames || "—"], ["Email", viewTeacher.email || "—"]].map(([label, value], i) => (
+            <Modal open={!!viewTeacher} onClose={() => { setViewTeacher(null); setViewTeacherClasses([]); setViewTeacherSubjects([]); }}
+                title={viewTeacher?.surname ? `${viewTeacher.surname}, ${viewTeacher.otherNames}` : "Teacher Details"} width={520}>
+                {viewTeacherLoading ? (
+                    <div style={{ display: "flex", justifyContent: "center", padding: 40 }}><Spinner size={28} /></div>
+                ) : viewTeacher && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
+                        {[
+                            ["Surname", viewTeacher.surname || "—"],
+                            ["Other Names", viewTeacher.otherNames || "—"],
+                            ["Email", viewTeacher.email || "—"],
+                        ].map(([label, value], i) => (
                             <div key={i} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 0", borderBottom: "1px solid var(--border)" }}>
                                 <span style={{ fontSize: 13, color: "var(--text-2)" }}>{label}</span>
                                 <span style={{ fontSize: 13, fontWeight: 500 }}>{value}</span>
                             </div>
                         ))}
+
+                        {/* Classes */}
+                        <div style={{ paddingTop: 16 }}>
+                            <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text-3)", letterSpacing: "0.06em", marginBottom: 10 }}>CLASSES (CURRENT SESSION)</div>
+                            {viewTeacherClasses.length === 0 ? (
+                                <p style={{ fontSize: 13, color: "var(--text-3)" }}>No classes assigned</p>
+                            ) : (
+                                <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+                                    {viewTeacherClasses.map(c => (
+                                        <div key={c.classSessionId} style={{ display: "flex", alignItems: "center", gap: 6, padding: "5px 12px", background: "var(--accent-dim)", borderRadius: 99, fontSize: 12, fontWeight: 500, color: "var(--accent)" }}>
+                                            🏛 {c.className}
+                                            {c.isFormTeacher && <Badge color="purple" style={{ fontSize: 10 }}>Form</Badge>}
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Subjects */}
+                        <div style={{ paddingTop: 16 }}>
+                            <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text-3)", letterSpacing: "0.06em", marginBottom: 10 }}>SUBJECTS (CURRENT SESSION)</div>
+                            {viewTeacherSubjects.length === 0 ? (
+                                <p style={{ fontSize: 13, color: "var(--text-3)" }}>No subjects assigned</p>
+                            ) : (
+                                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                                    {viewTeacherSubjects.map(s => (
+                                        <div key={s.classSubjectId} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)" }}>
+                                            <div>
+                                                <div style={{ fontSize: 13, fontWeight: 500 }}>{s.subjectName}</div>
+                                                <div style={{ fontSize: 11, color: "var(--text-3)" }}>{s.className}</div>
+                                            </div>
+                                            <Badge color={s.isElective ? "warn" : "blue"}>{s.isElective ? "Elective" : "Compulsory"}</Badge>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
                     </div>
                 )}
                 <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 20 }}>
-                    <Btn variant="ghost" onClick={() => setViewTeacher(null)}>Close</Btn>
+                    <Btn variant="ghost" onClick={() => { setViewTeacher(null); setViewTeacherClasses([]); setViewTeacherSubjects([]); }}>Close</Btn>
                 </div>
             </Modal>
         </div>
@@ -2803,38 +2876,40 @@ function ExaminationsPage() {
     };
 
     const handleBulkSubmit = async () => {
-        const payload = Object.entries(scores)
-            .filter(([, v]) => v !== "" && !isNaN(parseFloat(v)))
-            .map(([studentId, score]) => ({
-                studentId: parseInt(studentId),
-                score: parseFloat(score),
-                resultId: existingResultIds[studentId] ?? null,
-            }));
-        if (payload.length === 0) { toast.warn("Enter at least one score"); return; }
+        const entries = Object.entries(scores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
+        if (entries.length === 0) { toast.warn("Enter at least one score"); return; }
         const isUpdate = Object.values(existingResultIds).some(id => id != null);
         setSubmitting(true);
         try {
-            await api.bulkRecordResults(showBulkResults.id, payload);
-            toast.success(`${payload.length} exam result${payload.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            const updates = entries.filter(([sid]) => existingResultIds[sid] != null);
+            const inserts = entries.filter(([sid]) => existingResultIds[sid] == null);
+            await Promise.all([
+                ...updates.map(([sid, sc]) => api.updateResult(existingResultIds[sid], { score: parseFloat(sc) })),
+                inserts.length > 0 && api.bulkRecordResults(showBulkResults.id,
+                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), resultId: null }))
+                ),
+            ].filter(Boolean));
+            toast.success(`${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
             setShowBulkResults(null);
         } catch (e) { toast.error(e.message); }
         setSubmitting(false);
     };
 
     const handleBulkTestScoreSubmit = async () => {
-        const payload = Object.entries(testScores)
-            .filter(([, v]) => v !== "" && !isNaN(parseFloat(v)))
-            .map(([studentId, score]) => ({
-                studentId: parseInt(studentId),
-                score: parseFloat(score),
-                testScoreId: existingTestScoreIds[studentId] ?? null,
-            }));
-        if (payload.length === 0) { toast.warn("Enter at least one score"); return; }
+        const entries = Object.entries(testScores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
+        if (entries.length === 0) { toast.warn("Enter at least one score"); return; }
         const isUpdate = Object.values(existingTestScoreIds).some(id => id != null);
         setSubmitting(true);
         try {
-            await api.bulkRecordTestScores(showBulkTestScores.id, payload);
-            toast.success(`${payload.length} CA score${payload.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            const updates = entries.filter(([sid]) => existingTestScoreIds[sid] != null);
+            const inserts = entries.filter(([sid]) => existingTestScoreIds[sid] == null);
+            await Promise.all([
+                ...updates.map(([sid, sc]) => api.updateTestScore(existingTestScoreIds[sid], { score: parseFloat(sc) })),
+                inserts.length > 0 && api.bulkRecordTestScores(showBulkTestScores.id,
+                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), testScoreId: null }))
+                ),
+            ].filter(Boolean));
+            toast.success(`${entries.length} CA score${entries.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
             setShowBulkTestScores(null);
         } catch (e) { toast.error(e.message); }
         setSubmitting(false);
@@ -2955,13 +3030,13 @@ function ExaminationsPage() {
                 </div>
                 <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
                     {loadingStudents ? (
-                        <ModalLoader rows={6} />
+                        <ScoreInputSkeleton rows={6} />
                     ) : students.length === 0 ? (
                         <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
                     ) : (
                         students.map(s => {
-                            const max = effectiveExamMax(showBulkResults); // or effectiveTestMax for CA modal
-                            const raw = parseFloat(scores[s.id]);          // or testScores for CA modal
+                            const max = effectiveExamMax(showBulkResults);
+                            const raw = parseFloat(scores[s.id]);
                             return (
                                 <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
                                     <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
@@ -2987,12 +3062,18 @@ function ExaminationsPage() {
                     CA/test score — max {effectiveTestMax(showBulkTestScores)} pts
                 </div>
                 <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {students.map(s => (
-                        <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
-                            <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
-                            <Input type="number" placeholder={`0–${effectiveTestMax(showBulkTestScores)}`} value={testScores[s.id] || ""} onChange={e => setTestScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center", flexShrink: 0 }} />
-                        </div>
-                    ))}
+                    {loadingStudents ? (
+                        <ScoreInputSkeleton rows={6} />
+                    ) : students.length === 0 ? (
+                        <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
+                    ) : (
+                        students.map(s => (
+                            <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
+                                <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
+                                <Input type="number" placeholder={`0–${effectiveTestMax(showBulkTestScores)}`} value={testScores[s.id] || ""} onChange={e => setTestScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center", flexShrink: 0 }} />
+                            </div>
+                        ))
+                    )}
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulkTestScores(null)}>Cancel</Btn>
@@ -3173,6 +3254,7 @@ function TimetablesPage() {
     const toast = useToast();
     const { user } = useAuth();
     const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
+    const [downloadingPdf, setDownloadingPdf] = useState(false);
     const SLOT_TYPES = ["SUBJECT", "ACTIVITY"];
 
     const toMinutes = (t) => { if (!t) return null; const [h, m] = t.split(":").map(Number); return h * 60 + m; };
@@ -3276,7 +3358,15 @@ function TimetablesPage() {
                     {loadingActive ? <div className="skeleton" style={{ height: 100, borderRadius: "var(--radius-lg)" }} /> : (
                         <>
                             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-                                {activeTimetable && <Btn size="sm" variant="ghost" icon="⬇" onClick={() => exportTimetablePDF({ timetable: activeTimetable, schoolName: user?.schoolName })}>Download PDF</Btn>}
+                                {activeTimetable && <Btn size="sm" variant="ghost" icon={downloadingPdf ? undefined : "⬇"}
+                                    loading={downloadingPdf}
+                                    onClick={async () => {
+                                        setDownloadingPdf(true);
+                                        await exportTimetablePDF({ timetable: activeTimetable, schoolName: user?.schoolName });
+                                        setDownloadingPdf(false);
+                                    }}>
+                                    {downloadingPdf ? "Preparing…" : "Download PDF"}
+                                </Btn>}
                                 <Btn size="sm" onClick={handleOpenModal} icon={activeTimetable ? "✏" : "+"}>{activeTimetable ? "Update Timetable" : "Publish New"}</Btn>
                             </div>
                             {activeTimetable ? (
@@ -3513,6 +3603,7 @@ function TeacherResultsPage({ user }) {
     const [submitting, setSubmitting] = useState(false);
     const [scoreConfig, setScoreConfig] = useState({ caWeight: 40, examWeight: 60 });
     const [loadingTerms, setLoadingTerms] = useState(false);
+    const [loadingStudents, setLoadingStudents] = useState(false);
     const toast = useToast();
 
     useEffect(() => {
@@ -3546,57 +3637,67 @@ function TeacherResultsPage({ user }) {
 
     const handleOpenBulk = async (exam) => {
         setShowBulk(exam); setScores({}); setExistingResultIds({});
+        setLoadingStudents(true);
         try {
             const [studentsRes, existingRes] = await Promise.all([api.getStudentsBySubject(exam.classSubjectId), api.getExistingScores(exam.id)]);
-            const enrolled = studentsRes.data || []; const examScores = existingRes.data?.examScores || {}; const resultIds = existingRes.data?.resultIds || {};
+            const enrolled = studentsRes.data || [];
+            const examScores = existingRes.data?.examScores || {};
+            const resultIds = existingRes.data?.resultIds || {};
             setStudents(enrolled); setExistingResultIds(resultIds);
             const init = {}; enrolled.forEach(s => { init[s.id] = examScores[s.id] != null ? String(examScores[s.id]) : ""; }); setScores(init);
         } catch { toast.error("Failed to load enrolled students"); }
+        setLoadingStudents(false);
     };
 
     const handleOpenBulkTest = async (exam) => {
         setShowBulkTest(exam); setTestScores({}); setExistingTestScoreIds({});
+        setLoadingStudents(true);
         try {
             const [studentsRes, existingRes] = await Promise.all([api.getStudentsBySubject(exam.classSubjectId), api.getExistingScores(exam.id)]);
-            const enrolled = studentsRes.data || []; const caScores = existingRes.data?.testScores || {}; const testScoreIds = existingRes.data?.testScoreIds || {};
+            const enrolled = studentsRes.data || [];
+            const caScores = existingRes.data?.testScores || {};
+            const testScoreIds = existingRes.data?.testScoreIds || {};
             setStudents(enrolled); setExistingTestScoreIds(testScoreIds);
             const init = {}; enrolled.forEach(s => { init[s.id] = caScores[s.id] != null ? String(caScores[s.id]) : ""; }); setTestScores(init);
         } catch { toast.error("Failed to load enrolled students"); }
+        setLoadingStudents(false);
     };
 
     const handleSubmit = async () => {
-        const payload = Object.entries(scores)
-            .filter(([, v]) => v !== "" && !isNaN(parseFloat(v)))
-            .map(([sid, sc]) => ({
-                studentId: parseInt(sid),
-                score: parseFloat(sc),
-                resultId: existingResultIds[sid] ?? null,
-            }));
-        if (!payload.length) { toast.warn("Enter at least one score"); return; }
+        const entries = Object.entries(scores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
+        if (!entries.length) { toast.warn("Enter at least one score"); return; }
         const isUpdate = Object.values(existingResultIds).some(id => id != null);
         setSubmitting(true);
         try {
-            await api.bulkRecordResults(showBulk.id, payload);
-            toast.success(`${payload.length} exam result${payload.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            const updates = entries.filter(([sid]) => existingResultIds[sid] != null);
+            const inserts = entries.filter(([sid]) => existingResultIds[sid] == null);
+            await Promise.all([
+                ...updates.map(([sid, sc]) => api.updateResult(existingResultIds[sid], { score: parseFloat(sc) })),
+                inserts.length > 0 && api.bulkRecordResults(showBulk.id,
+                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), resultId: null }))
+                ),
+            ].filter(Boolean));
+            toast.success(`${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
             setShowBulk(null);
         } catch (e) { toast.error(e.message); }
         setSubmitting(false);
     };
 
     const handleTestSubmit = async () => {
-        const payload = Object.entries(testScores)
-            .filter(([, v]) => v !== "" && !isNaN(parseFloat(v)))
-            .map(([sid, sc]) => ({
-                studentId: parseInt(sid),
-                score: parseFloat(sc),
-                testScoreId: existingTestScoreIds[sid] ?? null,
-            }));
-        if (!payload.length) { toast.warn("Enter at least one score"); return; }
+        const entries = Object.entries(testScores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
+        if (!entries.length) { toast.warn("Enter at least one score"); return; }
         const isUpdate = Object.values(existingTestScoreIds).some(id => id != null);
         setSubmitting(true);
         try {
-            await api.bulkRecordTestScores(showBulkTest.id, payload);
-            toast.success(`${payload.length} CA score${payload.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            const updates = entries.filter(([sid]) => existingTestScoreIds[sid] != null);
+            const inserts = entries.filter(([sid]) => existingTestScoreIds[sid] == null);
+            await Promise.all([
+                ...updates.map(([sid, sc]) => api.updateTestScore(existingTestScoreIds[sid], { score: parseFloat(sc) })),
+                inserts.length > 0 && api.bulkRecordTestScores(showBulkTest.id,
+                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), testScoreId: null }))
+                ),
+            ].filter(Boolean));
+            toast.success(`${entries.length} CA score${entries.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
             setShowBulkTest(null);
         } catch (e) { toast.error(e.message); }
         setSubmitting(false);
@@ -3655,7 +3756,11 @@ function TeacherResultsPage({ user }) {
                     Exam score — max {effectiveExamMax(showBulk)} pts
                 </div>
                 <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {students.map(s => {
+                    {loadingStudents ? (
+                        <ScoreInputSkeleton rows={6} />
+                    ) : students.length === 0 ? (
+                        <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
+                    ) : (students.map(s => {
                         const max = effectiveExamMax(showBulk); const raw = parseFloat(scores[s.id]);
                         return (
                             <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
@@ -3666,7 +3771,7 @@ function TeacherResultsPage({ user }) {
                                 </div>
                             </div>
                         );
-                    })}
+                    }))}
                 </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulk(null)}>Cancel</Btn>
@@ -3681,12 +3786,16 @@ function TeacherResultsPage({ user }) {
                     CA/test score — max {effectiveTestMax(showBulkTest)} pts
                 </div>
                 <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {students.map(s => (
+                    {loadingStudents ? (
+                        <ScoreInputSkeleton rows={6} />
+                    ) : students.length === 0 ? (
+                        <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
+                    ) : (students.map(s => (
                         <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
                             <span style={{ fontSize: 13, fontWeight: 500, flex: 1, minWidth: 0 }}>{s.fullName || `${s.surname}, ${s.otherNames}`}</span>
                             <Input type="number" placeholder={`0–${effectiveTestMax(showBulkTest)}`} value={testScores[s.id] || ""} onChange={e => setTestScores(p => ({ ...p, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center", flexShrink: 0 }} />
                         </div>
-                    ))}
+                    )))}
                 </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulkTest(null)}>Cancel</Btn>
@@ -3771,6 +3880,7 @@ function StudentReportCard({ user }) {
     const [reportCard, setReportCard] = useState(null);
     const [loading, setLoading] = useState(false);
     const [initLoading, setInitLoading] = useState(true);
+    const [downloadingPdf, setDownloadingPdf] = useState(false);
     const toast = useToast();
 
     useEffect(() => {
@@ -3894,9 +4004,14 @@ function StudentReportCard({ user }) {
                             </div>
                         </div>
                         <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 16 }}>
-                            <Btn size="sm" variant="ghost" icon="⬇"
-                                onClick={() => exportReportCardPDF({ reportCard, schoolName: user?.schoolName })}>
-                                Download PDF
+                            <Btn size="sm" variant="ghost" icon={downloadingPdf ? undefined : "⬇"}
+                                loading={downloadingPdf}
+                                onClick={async () => {
+                                    setDownloadingPdf(true);
+                                    await exportReportCardPDF({ reportCard, schoolName: user?.schoolName });
+                                    setDownloadingPdf(false);
+                                }}>
+                                {downloadingPdf ? "Preparing…" : "Download PDF"}
                             </Btn>
                         </div>
                     </Card>
@@ -3911,6 +4026,7 @@ function StudentTranscript({ user }) {
     const [selectedSession, setSelectedSession] = useState("");
     const [transcript, setTranscript] = useState(null);
     const [loading, setLoading] = useState(false);
+    const [downloadingPdf, setDownloadingPdf] = useState(false);
     const toast = useToast();
 
     useEffect(() => {
@@ -3951,9 +4067,14 @@ function StudentTranscript({ user }) {
                                     </div>
                                 )}
                             </div>
-                            <Btn size="sm" variant="ghost" icon="⬇"
-                                onClick={() => exportTranscriptPDF({ transcript, schoolName: user?.schoolName })}>
-                                Download PDF
+                            <Btn size="sm" variant="ghost" icon={downloadingPdf ? undefined : "⬇"}
+                                loading={downloadingPdf}
+                                onClick={async () => {
+                                    setDownloadingPdf(true);
+                                    await exportTranscriptPDF({ transcript, schoolName: user?.schoolName });
+                                    setDownloadingPdf(false);
+                                }}>
+                                {downloadingPdf ? "Preparing…" : "Download PDF"}
                             </Btn>
                         </div>
                     </Card>
@@ -4060,8 +4181,15 @@ function SettingsPage({ user }) {
 // ─────────────────────────────────────────────
 function AppShell() {
     const { user, logout } = useAuth();
-    const [page, setPage] = useState("dashboard");
+    const [page, setPageState] = useState(() => {
+        return sessionStorage.getItem("bs_page") || "dashboard";
+    });
     const [drawerOpen, setDrawerOpen] = useState(false);
+
+    const setPage = useCallback((newPage) => {
+        sessionStorage.setItem("bs_page", newPage);
+        setPageState(newPage);
+    }, []);
 
     const openDrawer = useCallback(() => setDrawerOpen(true), []);
     const closeDrawer = useCallback(() => setDrawerOpen(false), []);
