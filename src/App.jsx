@@ -2635,20 +2635,40 @@ function ExaminationsPage() {
     };
 
     const handleBulkSubmit = async () => {
-        const payload = Object.entries(scores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v))).map(([studentId, score]) => ({ studentId: parseInt(studentId), score: parseFloat(score), resultId: existingResultIds[studentId] ?? null }));
+        const payload = Object.entries(scores)
+            .filter(([, v]) => v !== "" && !isNaN(parseFloat(v)))
+            .map(([studentId, score]) => ({
+                studentId: parseInt(studentId),
+                score: parseFloat(score),
+                resultId: existingResultIds[studentId] ?? null,
+            }));
         if (payload.length === 0) { toast.warn("Enter at least one score"); return; }
+        const isUpdate = Object.values(existingResultIds).some(id => id != null);
         setSubmitting(true);
-        try { await api.bulkRecordResults(showBulkResults.id, payload); toast.success(`${payload.length} exam results saved`); setShowBulkResults(null); }
-        catch (e) { toast.error(e.message); }
+        try {
+            await api.bulkRecordResults(showBulkResults.id, payload);
+            toast.success(`${payload.length} exam result${payload.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            setShowBulkResults(null);
+        } catch (e) { toast.error(e.message); }
         setSubmitting(false);
     };
 
     const handleBulkTestScoreSubmit = async () => {
-        const payload = Object.entries(testScores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v))).map(([studentId, score]) => ({ studentId: parseInt(studentId), score: parseFloat(score), testScoreId: existingTestScoreIds[studentId] ?? null }));
+        const payload = Object.entries(testScores)
+            .filter(([, v]) => v !== "" && !isNaN(parseFloat(v)))
+            .map(([studentId, score]) => ({
+                studentId: parseInt(studentId),
+                score: parseFloat(score),
+                testScoreId: existingTestScoreIds[studentId] ?? null,
+            }));
         if (payload.length === 0) { toast.warn("Enter at least one score"); return; }
+        const isUpdate = Object.values(existingTestScoreIds).some(id => id != null);
         setSubmitting(true);
-        try { await api.bulkRecordTestScores(showBulkTestScores.id, payload); toast.success(`${payload.length} CA scores saved`); setShowBulkTestScores(null); }
-        catch (e) { toast.error(e.message); }
+        try {
+            await api.bulkRecordTestScores(showBulkTestScores.id, payload);
+            toast.success(`${payload.length} CA score${payload.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            setShowBulkTestScores(null);
+        } catch (e) { toast.error(e.message); }
         setSubmitting(false);
     };
 
@@ -2764,7 +2784,9 @@ function ExaminationsPage() {
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulkResults(null)}>Cancel</Btn>
-                    <Btn loading={submitting} onClick={handleBulkSubmit} variant="success">Submit Results</Btn>
+                    <Btn loading={submitting} onClick={handleBulkSubmit} variant="success">
+                        {Object.values(existingResultIds).some(id => id != null) ? "Update Results" : "Submit Results"}
+                    </Btn>
                 </div>
             </Modal>
 
@@ -2782,7 +2804,9 @@ function ExaminationsPage() {
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulkTestScores(null)}>Cancel</Btn>
-                    <Btn loading={submitting} onClick={handleBulkTestScoreSubmit} variant="warn">Submit CA Scores</Btn>
+                    <Btn loading={submitting} onClick={handleBulkTestScoreSubmit} variant="warn">
+                        {Object.values(existingTestScoreIds).some(id => id != null) ? "Update CA Scores" : "Submit CA Scores"}
+                    </Btn>
                 </div>
             </Modal>
         </div>
@@ -3337,20 +3361,40 @@ function TeacherResultsPage({ user }) {
     };
 
     const handleSubmit = async () => {
-        const payload = Object.entries(scores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v))).map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), resultId: existingResultIds[sid] ?? null }));
+        const payload = Object.entries(scores)
+            .filter(([, v]) => v !== "" && !isNaN(parseFloat(v)))
+            .map(([sid, sc]) => ({
+                studentId: parseInt(sid),
+                score: parseFloat(sc),
+                resultId: existingResultIds[sid] ?? null,
+            }));
         if (!payload.length) { toast.warn("Enter at least one score"); return; }
+        const isUpdate = Object.values(existingResultIds).some(id => id != null);
         setSubmitting(true);
-        try { await api.bulkRecordResults(showBulk.id, payload); toast.success(`${payload.length} exam results saved`); setShowBulk(null); }
-        catch (e) { toast.error(e.message); }
+        try {
+            await api.bulkRecordResults(showBulk.id, payload);
+            toast.success(`${payload.length} exam result${payload.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            setShowBulk(null);
+        } catch (e) { toast.error(e.message); }
         setSubmitting(false);
     };
 
     const handleTestSubmit = async () => {
-        const payload = Object.entries(testScores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v))).map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), testScoreId: existingTestScoreIds[sid] ?? null }));
+        const payload = Object.entries(testScores)
+            .filter(([, v]) => v !== "" && !isNaN(parseFloat(v)))
+            .map(([sid, sc]) => ({
+                studentId: parseInt(sid),
+                score: parseFloat(sc),
+                testScoreId: existingTestScoreIds[sid] ?? null,
+            }));
         if (!payload.length) { toast.warn("Enter at least one score"); return; }
+        const isUpdate = Object.values(existingTestScoreIds).some(id => id != null);
         setSubmitting(true);
-        try { await api.bulkRecordTestScores(showBulkTest.id, payload); toast.success(`${payload.length} CA scores saved`); setShowBulkTest(null); }
-        catch (e) { toast.error(e.message); }
+        try {
+            await api.bulkRecordTestScores(showBulkTest.id, payload);
+            toast.success(`${payload.length} CA score${payload.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            setShowBulkTest(null);
+        } catch (e) { toast.error(e.message); }
         setSubmitting(false);
     };
 
@@ -3411,7 +3455,9 @@ function TeacherResultsPage({ user }) {
                 </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulk(null)}>Cancel</Btn>
-                    <Btn loading={submitting} variant="success" onClick={handleSubmit}>Submit</Btn>
+                    <Btn loading={submitting} variant="success" onClick={handleSubmit}>
+                        {Object.values(existingResultIds).some(id => id != null) ? "Update Results" : "Submit Results"}
+                    </Btn>
                 </div>
             </Modal>
 
@@ -3429,7 +3475,9 @@ function TeacherResultsPage({ user }) {
                 </div>
                 <div style={{ display: "flex", justifyContent: "flex-end", gap: 10, marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulkTest(null)}>Cancel</Btn>
-                    <Btn loading={submitting} variant="warn" onClick={handleTestSubmit}>Submit CA Scores</Btn>
+                    <Btn loading={submitting} variant="warn" onClick={handleTestSubmit}>
+                        {Object.values(existingTestScoreIds).some(id => id != null) ? "Update CA Scores" : "Submit CA Scores"}
+                    </Btn>
                 </div>
             </Modal>
         </div>
