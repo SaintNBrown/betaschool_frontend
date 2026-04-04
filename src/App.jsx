@@ -2844,10 +2844,23 @@ function ExaminationsPage() {
             const enrolled = studentsRes.data || [];
             const examScores = existingRes.data?.examScores || {};
             const resultIds = existingRes.data?.resultIds || {};
+
+            // Normalize all keys to strings to ensure consistent lookup
+            const normalizedResultIds = Object.fromEntries(
+                Object.entries(resultIds).map(([k, v]) => [String(k), v])
+            );
+            const normalizedExamScores = Object.fromEntries(
+                Object.entries(examScores).map(([k, v]) => [String(k), v])
+            );
+
             setStudents(enrolled);
-            setExistingResultIds(resultIds);
+            setExistingResultIds(normalizedResultIds);
             const initial = {};
-            enrolled.forEach(s => { initial[s.id] = examScores[s.id] != null ? String(examScores[s.id]) : ""; });
+            enrolled.forEach(s => {
+                initial[s.id] = normalizedExamScores[String(s.id)] != null
+                    ? String(normalizedExamScores[String(s.id)])
+                    : "";
+            });
             setScores(initial);
         } catch { toast.error("Failed to load enrolled students"); }
         setLoadingStudents(false);
@@ -2881,12 +2894,18 @@ function ExaminationsPage() {
         const isUpdate = Object.values(existingResultIds).some(id => id != null);
         setSubmitting(true);
         try {
-            const updates = entries.filter(([sid]) => existingResultIds[sid] != null);
-            const inserts = entries.filter(([sid]) => existingResultIds[sid] == null);
+            const updates = entries.filter(([sid]) => existingResultIds[String(sid)] != null);
+            const inserts = entries.filter(([sid]) => existingResultIds[String(sid)] == null);
             await Promise.all([
-                ...updates.map(([sid, sc]) => api.updateResult(existingResultIds[sid], { score: parseFloat(sc) })),
+                ...updates.map(([sid, sc]) =>
+                    api.updateResult(existingResultIds[String(sid)], { score: parseFloat(sc) })
+                ),
                 inserts.length > 0 && api.bulkRecordResults(showBulkResults.id,
-                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), resultId: null }))
+                    inserts.map(([sid, sc]) => ({
+                        studentId: parseInt(sid),
+                        score: parseFloat(sc),
+                        resultId: null,
+                    }))
                 ),
             ].filter(Boolean));
             toast.success(`${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
@@ -3873,9 +3892,8 @@ function StudentDashboard({ user }) {
 
 function StudentReportCard({ user }) {
     const [currentSession, setCurrentSession] = useState(null);
-    const [classSessions, setClassSessions] = useState([]);
+    const [enrolledCS, setEnrolledCS] = useState(null); // the single class-session the student is in
     const [terms, setTerms] = useState([]);
-    const [selectedCS, setSelectedCS] = useState("");
     const [selectedTerm, setSelectedTerm] = useState("");
     const [reportCard, setReportCard] = useState(null);
     const [loading, setLoading] = useState(false);
@@ -3884,29 +3902,38 @@ function StudentReportCard({ user }) {
     const toast = useToast();
 
     useEffect(() => {
-        api.getCurrentSession()
-            .then(r => {
-                const sess = r.data;
+        const init = async () => {
+            try {
+                const sessRes = await api.getCurrentSession();
+                const sess = sessRes.data;
                 setCurrentSession(sess);
-                if (!sess || !sess.id) return { data: [] };
-                return api.getClassSessions(sess.id);
-            })
-            .then(r => { setClassSessions(r.data || []); })
-            .catch(() => { })
-            .finally(() => setInitLoading(false));
-    }, []);
+                if (!sess?.id) return;
 
-    const handleSelectCS = async (csId) => {
-        setSelectedCS(csId);
-        setSelectedTerm("");
-        setReportCard(null);
-        if (!csId) return;
-        const r = await api.getTerms(csId).catch(() => ({ data: [] }));
-        setTerms(r.data || []);
-    };
+                // Get all class-sessions in this session, find the one the student is enrolled in
+                const csRes = await api.getClassSessions(sess.id);
+                const allCS = csRes.data || [];
+
+                for (const cs of allCS) {
+                    try {
+                        const subjRes = await api.getStudentSubjects(user.profileId, cs.id);
+                        if (subjRes.data && subjRes.data.length > 0) {
+                            // Found their class — load its terms
+                            setEnrolledCS(cs);
+                            const termRes = await api.getTerms(cs.id);
+                            setTerms(termRes.data || []);
+                            return;
+                        }
+                    } catch { /* not in this class, try next */ }
+                }
+            } catch { }
+            finally { setInitLoading(false); }
+        };
+        init();
+    }, []);
 
     const handleSelectTerm = async (termId) => {
         setSelectedTerm(termId);
+        setReportCard(null);
         if (!termId) return;
         setLoading(true);
         try {
@@ -3920,14 +3947,26 @@ function StudentReportCard({ user }) {
         <div className="fade-up">
             <SectionHeader title="Report Card" subtitle="View your academic performance per term" />
             <Card style={{ marginBottom: 20 }}>
-                {initLoading ? <div className="skeleton" style={{ height: 40 }} /> : (
-                    <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-                        <Select label="Class" value={selectedCS} onChange={e => handleSelectCS(e.target.value)}>
-                            <option value="">Select class</option>
-                            {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}{cs.sessionName ? ` — ${cs.sessionName}` : ""}</option>)}
-                        </Select>
-                        <Select label="Term" value={selectedTerm} onChange={e => handleSelectTerm(e.target.value)} disabled={!selectedCS}>
-                            <option value="">Select term</option>
+                {initLoading ? (
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                        <Spinner size={16} color="var(--accent)" />
+                        <span style={{ fontSize: 13, color: "var(--text-2)" }}>Loading your class…</span>
+                    </div>
+                ) : !enrolledCS ? (
+                    <div style={{ fontSize: 13, color: "var(--text-3)" }}>
+                        You are not enrolled in any class for the current session.
+                    </div>
+                ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: "var(--accent-dim)", borderRadius: "var(--radius)", border: "1px solid rgba(79,142,247,0.25)" }}>
+                            <span style={{ fontSize: 16 }}>🏛</span>
+                            <div>
+                                <div style={{ fontSize: 13, fontWeight: 600, color: "var(--accent)" }}>{enrolledCS.className}</div>
+                                <div style={{ fontSize: 11, color: "var(--text-2)" }}>{currentSession?.sessionName}</div>
+                            </div>
+                        </div>
+                        <Select label="Select Term" value={selectedTerm} onChange={e => handleSelectTerm(e.target.value)}>
+                            <option value="">Choose a term</option>
                             {terms.map(t => <option key={t.id} value={t.id}>Term {t.termNumber}</option>)}
                         </Select>
                     </div>
@@ -4004,7 +4043,8 @@ function StudentReportCard({ user }) {
                             </div>
                         </div>
                         <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 16 }}>
-                            <Btn size="sm" variant="ghost" icon={downloadingPdf ? undefined : "⬇"}
+                            <Btn size="sm" variant="ghost"
+                                icon={downloadingPdf ? undefined : "⬇"}
                                 loading={downloadingPdf}
                                 onClick={async () => {
                                     setDownloadingPdf(true);
