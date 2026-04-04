@@ -2891,24 +2891,34 @@ function ExaminationsPage() {
     const handleBulkSubmit = async () => {
         const entries = Object.entries(scores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
         if (entries.length === 0) { toast.warn("Enter at least one score"); return; }
-        const isUpdate = Object.values(existingResultIds).some(id => id != null);
         setSubmitting(true);
         try {
             const updates = entries.filter(([sid]) => existingResultIds[String(sid)] != null);
             const inserts = entries.filter(([sid]) => existingResultIds[String(sid)] == null);
-            await Promise.all([
+
+            const promises = [
                 ...updates.map(([sid, sc]) =>
                     api.updateResult(existingResultIds[String(sid)], { score: parseFloat(sc) })
                 ),
-                inserts.length > 0 && api.bulkRecordResults(showBulkResults.id,
-                    inserts.map(([sid, sc]) => ({
-                        studentId: parseInt(sid),
-                        score: parseFloat(sc),
-                        resultId: null,
-                    }))
-                ),
-            ].filter(Boolean));
-            toast.success(`${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            ];
+
+            if (inserts.length > 0) {
+                promises.push(
+                    api.bulkRecordResults(
+                        showBulkResults.id,
+                        inserts.map(([sid, sc]) => ({
+                            studentId: parseInt(sid),
+                            score: parseFloat(sc),
+                        }))
+                    )
+                );
+            }
+
+            await Promise.all(promises);
+            const isUpdate = updates.length > 0;
+            toast.success(
+                `${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${isUpdate && inserts.length === 0 ? "updated" : "saved"}`
+            );
             setShowBulkResults(null);
         } catch (e) { toast.error(e.message); }
         setSubmitting(false);
@@ -3685,18 +3695,33 @@ function TeacherResultsPage({ user }) {
     const handleSubmit = async () => {
         const entries = Object.entries(scores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
         if (!entries.length) { toast.warn("Enter at least one score"); return; }
-        const isUpdate = Object.values(existingResultIds).some(id => id != null);
         setSubmitting(true);
         try {
-            const updates = entries.filter(([sid]) => existingResultIds[sid] != null);
-            const inserts = entries.filter(([sid]) => existingResultIds[sid] == null);
-            await Promise.all([
-                ...updates.map(([sid, sc]) => api.updateResult(existingResultIds[sid], { score: parseFloat(sc) })),
-                inserts.length > 0 && api.bulkRecordResults(showBulk.id,
-                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), resultId: null }))
+            const updates = entries.filter(([sid]) => existingResultIds[sid] != null || existingResultIds[String(sid)] != null);
+            const inserts = entries.filter(([sid]) => existingResultIds[sid] == null && existingResultIds[String(sid)] == null);
+
+            const getResultId = (sid) => existingResultIds[sid] ?? existingResultIds[String(sid)];
+
+            const promises = [
+                ...updates.map(([sid, sc]) =>
+                    api.updateResult(getResultId(sid), { score: parseFloat(sc) })
                 ),
-            ].filter(Boolean));
-            toast.success(`${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            ];
+
+            if (inserts.length > 0) {
+                promises.push(
+                    api.bulkRecordResults(
+                        showBulk.id,
+                        inserts.map(([sid, sc]) => ({
+                            studentId: parseInt(sid),
+                            score: parseFloat(sc),
+                        }))
+                    )
+                );
+            }
+
+            await Promise.all(promises);
+            toast.success(`${entries.length} exam result${entries.length !== 1 ? "s" : ""} saved`);
             setShowBulk(null);
         } catch (e) { toast.error(e.message); }
         setSubmitting(false);
