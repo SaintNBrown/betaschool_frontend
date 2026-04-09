@@ -468,6 +468,8 @@ const api = {
     getTimetableHistory: (classSessionId) => apiFetch(`/timetables/class-sessions/${classSessionId}/history`),
     getTimetable: (timetableId) => apiFetch(`/timetables/${timetableId}`),
     deleteTimetable: (timetableId) => apiFetch(`/timetables/${timetableId}`, { method: "DELETE" }),
+    checkSlug: (slug) => apiFetch(`/public/schools/check-slug?slug=${encodeURIComponent(slug)}`),
+    selfRegister: (data) => apiFetch("/public/schools/register", { method: "POST", body: JSON.stringify(data) }),
 };
 
 function extractId(val) {
@@ -1211,7 +1213,7 @@ function MobileTopbar({ currentPage, role }) {
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_SECONDS = 30;
 
-function LoginPage() {
+function LoginPage({ onRegister }) {
     const { login } = useAuth();
     const toast = useToast();
     const [form, setForm] = useState({ email: "", password: "" });
@@ -1313,6 +1315,12 @@ function LoginPage() {
                     <button onClick={() => setShowForgot(true)} style={{ background: "none", border: "none", color: "var(--accent)", fontSize: 13, cursor: "pointer", marginTop: 14, width: "100%", textAlign: "center", fontFamily: "var(--font-body)", padding: "8px" }}>
                         Forgot your password?
                     </button>
+                    {onRegister && (
+                        <button onClick={onRegister} style={{ background: "none", border: "none", color: "var(--text-3)", fontSize: 12, cursor: "pointer", marginTop: 6, width: "100%", textAlign: "center", fontFamily: "var(--font-body)", padding: "6px" }}>
+                            Don't have an account?{" "}
+                            <span style={{ color: "var(--accent)", fontWeight: 500 }}>Register your school</span>
+                        </button>
+                    )}
                     <div style={{ marginTop: 18, padding: "12px 14px", background: "var(--bg-2)", borderRadius: "var(--radius)", fontSize: 12, color: "var(--text-3)" }}>
                         <strong style={{ color: "var(--text-2)" }}>Dev credentials:</strong><br />admin@betaschool.io / changeme
                     </div>
@@ -1339,6 +1347,331 @@ function LoginPage() {
                     <Btn loading={resetLoading} disabled={!resetForm.token || resetForm.newPassword.length < 8} onClick={handleResetPassword}>Reset Password</Btn>
                 </div>
             </Modal>
+        </div>
+    );
+}
+
+// ─────────────────────────────────────────────
+// SELF-REGISTRATION WIZARD
+// ─────────────────────────────────────────────
+function RegisterPage({ onBackToLogin }) {
+    const toast = useToast();
+    const [step, setStep] = useState(1);
+
+    // Step 1 — school details
+    const [schoolForm, setSchoolForm] = useState({ name: "", slug: "", email: "", phone: "", address: "" });
+    const [slugStatus, setSlugStatus] = useState(null); // null | "checking" | "available" | "taken" | "error"
+    const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
+
+    // Step 2 — admin credentials
+    const [adminForm, setAdminForm] = useState({ surname: "", otherNames: "", email: "", password: "", confirm: "" });
+    const [adminErrors, setAdminErrors] = useState({});
+
+    // Submission
+    const [submitting, setSubmitting] = useState(false);
+
+    // ── Slug generation from name ──
+    const generateSlug = (name) =>
+        name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+
+    // Debounced slug check
+    const slugCheckTimer = useRef(null);
+    const checkSlug = useCallback((slug) => {
+        if (!slug || slug.length < 2) { setSlugStatus(null); return; }
+        setSlugStatus("checking");
+        clearTimeout(slugCheckTimer.current);
+        slugCheckTimer.current = setTimeout(async () => {
+            try {
+                const r = await api.checkSlug(slug);
+                // backend returns { available: true/false } or similar
+                const available = r.data?.available ?? r.available ?? false;
+                setSlugStatus(available ? "available" : "taken");
+            } catch { setSlugStatus("error"); }
+        }, 400);
+    }, []);
+
+    // When name changes, auto-generate slug unless manually edited
+    useEffect(() => {
+        if (!slugManuallyEdited) {
+            const generated = generateSlug(schoolForm.name);
+            setSchoolForm(f => ({ ...f, slug: generated }));
+            checkSlug(generated);
+        }
+    }, [schoolForm.name]);
+
+    // When slug is manually edited
+    const handleSlugChange = (val) => {
+        const cleaned = val.toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 40);
+        setSlugManuallyEdited(true);
+        setSchoolForm(f => ({ ...f, slug: cleaned }));
+        checkSlug(cleaned);
+    };
+
+    const step1Valid =
+        schoolForm.name.trim().length >= 2 &&
+        schoolForm.slug.length >= 2 &&
+        schoolForm.email.trim().length > 0 &&
+        slugStatus === "available";
+
+    const validateStep2 = () => {
+        const errs = {};
+        if (!adminForm.surname.trim()) errs.surname = "Required";
+        if (!adminForm.otherNames.trim()) errs.otherNames = "Required";
+        if (!adminForm.email.trim()) errs.email = "Required";
+        if (adminForm.password.length < 8) errs.password = "Minimum 8 characters";
+        if (adminForm.password !== adminForm.confirm) errs.confirm = "Passwords do not match";
+        setAdminErrors(errs);
+        return Object.keys(errs).length === 0;
+    };
+
+    const handleSubmit = async () => {
+        if (!validateStep2()) return;
+        setSubmitting(true);
+        try {
+            await api.selfRegister({
+                name: schoolForm.name.trim(),
+                slug: schoolForm.slug,
+                email: schoolForm.email.trim(),
+                phone: schoolForm.phone.trim() || undefined,
+                address: schoolForm.address.trim() || undefined,
+                adminSurname: adminForm.surname.trim(),
+                adminOtherNames: adminForm.otherNames.trim(),
+                adminEmail: adminForm.email.trim(),
+                adminPassword: adminForm.password,
+            });
+            setStep(3);
+        } catch (e) {
+            toast.error(e.message || "Registration failed");
+        }
+        setSubmitting(false);
+    };
+
+    const SlugIndicator = () => {
+        if (!schoolForm.slug) return null;
+        if (slugStatus === "checking") return (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--text-3)", marginTop: 4 }}>
+                <Spinner size={10} color="var(--text-3)" /> Checking availability…
+            </div>
+        );
+        if (slugStatus === "available") return (
+            <div style={{ fontSize: 11, color: "var(--accent-2)", marginTop: 4 }}>✓ Available</div>
+        );
+        if (slugStatus === "taken") return (
+            <div style={{ fontSize: 11, color: "var(--danger)", marginTop: 4 }}>✕ Already taken — choose another</div>
+        );
+        if (slugStatus === "error") return (
+            <div style={{ fontSize: 11, color: "var(--warn)", marginTop: 4 }}>⚠ Could not verify — try a different slug</div>
+        );
+        return null;
+    };
+
+    // Step indicators
+    const Steps = () => (
+        <div style={{ display: "flex", alignItems: "center", gap: 0, marginBottom: 32, justifyContent: "center" }}>
+            {[1, 2, 3].map((s, i) => (
+                <div key={s} style={{ display: "flex", alignItems: "center" }}>
+                    <div style={{
+                        width: 32, height: 32, borderRadius: "50%", display: "flex", alignItems: "center",
+                        justifyContent: "center", fontSize: 13, fontWeight: 700, flexShrink: 0,
+                        background: step > s ? "var(--accent-2)" : step === s ? "var(--accent)" : "var(--bg-3)",
+                        color: step >= s ? "#fff" : "var(--text-3)",
+                        border: step === s ? "2px solid var(--accent)" : "2px solid transparent",
+                        transition: "all .2s",
+                    }}>
+                        {step > s ? "✓" : s}
+                    </div>
+                    {i < 2 && (
+                        <div style={{
+                            width: 48, height: 2,
+                            background: step > s ? "var(--accent-2)" : "var(--bg-3)",
+                            transition: "background .2s",
+                        }} />
+                    )}
+                </div>
+            ))}
+        </div>
+    );
+
+    return (
+        <div style={{
+            minHeight: "100vh", display: "flex", alignItems: "center", justifyContent: "center",
+            background: "var(--bg)",
+            backgroundImage: "radial-gradient(ellipse at 20% 50%, rgba(79,142,247,0.06) 0%, transparent 60%), radial-gradient(ellipse at 80% 20%, rgba(167,139,250,0.05) 0%, transparent 50%)",
+            padding: "16px",
+        }}>
+            <div className="fade-up" style={{ width: "100%", maxWidth: 480 }}>
+                {/* Header */}
+                <div style={{ textAlign: "center", marginBottom: 32 }}>
+                    <div style={{ fontFamily: "var(--font-head)", fontWeight: 800, fontSize: 28, letterSpacing: "-0.03em", marginBottom: 6 }}>
+                        <span style={{ color: "var(--accent)" }}>{APP_NAME_1}</span>{APP_NAME_2}
+                    </div>
+                    <p style={{ color: "var(--text-3)", fontSize: 13 }}>Register your school</p>
+                </div>
+
+                <Card style={{ padding: "28px 24px" }}>
+                    <Steps />
+
+                    {/* ── Step 1: School Details ── */}
+                    {step === 1 && (
+                        <div className="fade-up">
+                            <h2 style={{ fontSize: 17, fontWeight: 700, fontFamily: "var(--font-head)", marginBottom: 4 }}>
+                                School Information
+                            </h2>
+                            <p style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 22 }}>
+                                Tell us about your school.
+                            </p>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                                <Input
+                                    label="School Name"
+                                    placeholder="e.g. Greenfield Academy"
+                                    value={schoolForm.name}
+                                    onChange={e => setSchoolForm(f => ({ ...f, name: e.target.value }))}
+                                />
+                                <div>
+                                    <Input
+                                        label="School URL Slug"
+                                        placeholder="greenfield-academy"
+                                        value={schoolForm.slug}
+                                        onChange={e => handleSlugChange(e.target.value)}
+                                        style={{ borderColor: slugStatus === "taken" ? "var(--danger)" : slugStatus === "available" ? "var(--accent-2)" : undefined }}
+                                    />
+                                    <SlugIndicator />
+                                    <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 4 }}>
+                                        Only lowercase letters, numbers and hyphens.
+                                    </div>
+                                </div>
+                                <Input
+                                    label="School Email"
+                                    type="email"
+                                    placeholder="contact@school.edu"
+                                    value={schoolForm.email}
+                                    onChange={e => setSchoolForm(f => ({ ...f, email: e.target.value }))}
+                                />
+                                <Input
+                                    label="Phone (optional)"
+                                    placeholder="+234 800 000 0000"
+                                    value={schoolForm.phone}
+                                    onChange={e => setSchoolForm(f => ({ ...f, phone: e.target.value }))}
+                                />
+                                <Input
+                                    label="Address (optional)"
+                                    placeholder="12 School Road, Lagos"
+                                    value={schoolForm.address}
+                                    onChange={e => setSchoolForm(f => ({ ...f, address: e.target.value }))}
+                                />
+                            </div>
+                            <div style={{ display: "flex", gap: 10, justifyContent: "space-between", marginTop: 28, alignItems: "center" }}>
+                                <button
+                                    onClick={onBackToLogin}
+                                    style={{ background: "none", border: "none", color: "var(--text-3)", fontSize: 13, cursor: "pointer", fontFamily: "var(--font-body)", padding: "8px 0" }}>
+                                    ← Back to login
+                                </button>
+                                <Btn disabled={!step1Valid} onClick={() => setStep(2)}>
+                                    Next: Admin Account →
+                                </Btn>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ── Step 2: Admin Credentials ── */}
+                    {step === 2 && (
+                        <div className="fade-up">
+                            <h2 style={{ fontSize: 17, fontWeight: 700, fontFamily: "var(--font-head)", marginBottom: 4 }}>
+                                Administrator Account
+                            </h2>
+                            <p style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 22 }}>
+                                This account will have full admin access to your school.
+                            </p>
+
+                            {/* School summary pill */}
+                            <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", background: "var(--accent-dim)", borderRadius: "var(--radius)", border: "1px solid rgba(79,142,247,0.25)", marginBottom: 20 }}>
+                                <span style={{ fontSize: 15 }}>🏫</span>
+                                <div style={{ minWidth: 0 }}>
+                                    <div style={{ fontSize: 13, fontWeight: 600, color: "var(--accent)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                        {schoolForm.name}
+                                    </div>
+                                    <div style={{ fontSize: 11, color: "var(--text-2)" }}>{schoolForm.slug}</div>
+                                </div>
+                            </div>
+
+                            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+                                <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                                    <Input
+                                        label="Surname"
+                                        value={adminForm.surname}
+                                        onChange={e => setAdminForm(f => ({ ...f, surname: e.target.value }))}
+                                        error={adminErrors.surname}
+                                    />
+                                    <Input
+                                        label="Other Names"
+                                        value={adminForm.otherNames}
+                                        onChange={e => setAdminForm(f => ({ ...f, otherNames: e.target.value }))}
+                                        error={adminErrors.otherNames}
+                                    />
+                                </div>
+                                <Input
+                                    label="Admin Email"
+                                    type="email"
+                                    placeholder="you@school.edu"
+                                    value={adminForm.email}
+                                    onChange={e => setAdminForm(f => ({ ...f, email: e.target.value }))}
+                                    error={adminErrors.email}
+                                />
+                                <Input
+                                    label="Password"
+                                    type="password"
+                                    placeholder="Min. 8 characters"
+                                    value={adminForm.password}
+                                    onChange={e => setAdminForm(f => ({ ...f, password: e.target.value }))}
+                                    error={adminErrors.password}
+                                />
+                                <Input
+                                    label="Confirm Password"
+                                    type="password"
+                                    placeholder="Repeat password"
+                                    value={adminForm.confirm}
+                                    onChange={e => setAdminForm(f => ({ ...f, confirm: e.target.value }))}
+                                    onKeyDown={e => e.key === "Enter" && handleSubmit()}
+                                    error={adminErrors.confirm}
+                                />
+                            </div>
+                            <div style={{ display: "flex", gap: 10, justifyContent: "space-between", marginTop: 28, alignItems: "center" }}>
+                                <button
+                                    onClick={() => setStep(1)}
+                                    style={{ background: "none", border: "none", color: "var(--text-3)", fontSize: 13, cursor: "pointer", fontFamily: "var(--font-body)", padding: "8px 0" }}>
+                                    ← Back
+                                </button>
+                                <Btn loading={submitting} onClick={handleSubmit}>
+                                    Register School
+                                </Btn>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* ── Step 3: Success ── */}
+                    {step === 3 && (
+                        <div className="fade-up" style={{ textAlign: "center", padding: "8px 0 16px" }}>
+                            <div style={{ fontSize: 52, marginBottom: 16 }}>🎉</div>
+                            <h2 style={{ fontSize: 20, fontWeight: 800, fontFamily: "var(--font-head)", marginBottom: 10 }}>
+                                Registration Successful!
+                            </h2>
+                            <p style={{ fontSize: 14, color: "var(--text-2)", lineHeight: 1.7, marginBottom: 8 }}>
+                                <strong style={{ color: "var(--text)" }}>{schoolForm.name}</strong> has been registered.
+                            </p>
+                            <p style={{ fontSize: 13, color: "var(--text-3)", marginBottom: 28 }}>
+                                Sign in with the admin credentials you just created to get started.
+                            </p>
+                            <div style={{ padding: "14px 16px", background: "var(--accent-2-dim)", border: "1px solid rgba(52,211,153,0.25)", borderRadius: "var(--radius)", marginBottom: 28, fontSize: 13 }}>
+                                <div style={{ color: "var(--text-2)", marginBottom: 4 }}>Admin login email</div>
+                                <div style={{ fontWeight: 600, color: "var(--accent-2)" }}>{adminForm.email}</div>
+                            </div>
+                            <Btn size="lg" style={{ width: "100%" }} onClick={onBackToLogin}>
+                                Go to Login →
+                            </Btn>
+                        </div>
+                    )}
+                </Card>
+            </div>
         </div>
     );
 }
@@ -4338,6 +4671,7 @@ export default function App() {
 
 function Root() {
     const { user, loading } = useAuth();
+    const [showRegister, setShowRegister] = useState(false);
 
     useEffect(() => {
         document.title = APP_NAME;
@@ -4354,5 +4688,7 @@ function Root() {
         </div>
     );
 
-    return user ? <AppShell /> : <LoginPage />;
+    if (user) return <AppShell />;
+    if (showRegister) return <RegisterPage onBackToLogin={() => setShowRegister(false)} />;
+    return <LoginPage onRegister={() => setShowRegister(true)} />;
 }
