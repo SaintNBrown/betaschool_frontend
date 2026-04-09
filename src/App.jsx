@@ -1321,9 +1321,6 @@ function LoginPage({ onRegister }) {
                             <span style={{ color: "var(--accent)", fontWeight: 500 }}>Register your school</span>
                         </button>
                     )}
-                    <div style={{ marginTop: 18, padding: "12px 14px", background: "var(--bg-2)", borderRadius: "var(--radius)", fontSize: 12, color: "var(--text-3)" }}>
-                        <strong style={{ color: "var(--text-2)" }}>Dev credentials:</strong><br />admin@betaschool.io / changeme
-                    </div>
                 </Card>
             </div>
 
