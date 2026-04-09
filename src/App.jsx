@@ -1315,12 +1315,13 @@ function LoginPage({ onRegister }) {
                     <button onClick={() => setShowForgot(true)} style={{ background: "none", border: "none", color: "var(--accent)", fontSize: 13, cursor: "pointer", marginTop: 14, width: "100%", textAlign: "center", fontFamily: "var(--font-body)", padding: "8px" }}>
                         Forgot your password?
                     </button>
-                    {onRegister && (
-                        <button onClick={onRegister} style={{ background: "none", border: "none", color: "var(--text-3)", fontSize: 12, cursor: "pointer", marginTop: 6, width: "100%", textAlign: "center", fontFamily: "var(--font-body)", padding: "6px" }}>
-                            Don't have an account?{" "}
-                            <span style={{ color: "var(--accent)", fontWeight: 500 }}>Register your school</span>
-                        </button>
-                    )}
+                    <p style={{ textAlign: "center", marginTop: 18, fontSize: 13, color: "var(--text-3)" }}>
+                        New school?{" "}
+                        <a href="?view=register"
+                            style={{ color: "var(--accent)", textDecoration: "none", fontWeight: 600 }}>
+                            Register here
+                        </a>
+                    </p>
                 </Card>
             </div>
 
