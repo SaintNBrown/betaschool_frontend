@@ -1026,10 +1026,10 @@ function Sidebar({ role, currentPage, setPage, schoolName, onLogout }) {
             { id: "teachers", label: "Teachers", icon: "👩‍🏫" },
             { id: "students", label: "Students", icon: "🎓" },
             { id: "examinations", label: "Examinations", icon: "📝" },
+            { id: "report-cards", label: "Report Cards", icon: "🗂" },
             { id: "timetables", label: "Timetables", icon: "🗓" },
             { id: "config", label: "Score Config", icon: "⚖" },
             { id: "settings", label: "Settings", icon: "⚙" },
-            { id: "report-cards", label: "Report Cards", icon: "🗂" },
         ],
         TEACHER: [
             { id: "dashboard", label: "Dashboard", icon: "◈" },
