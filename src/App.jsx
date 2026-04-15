@@ -2329,7 +2329,6 @@ function ReportCardsPage() {
                         <span style={{ fontWeight: 600, color: statusColor[activeJob.status] }}>{pct}%</span>
                     </div>
 
-                    // ── Fix result summary stats — use generated+failed, no "total" field ──
                     {isComplete && activeJob.result_summary && (() => {
                         const s = activeJob.result_summary;
                         const total = (s.generated ?? 0) + (s.failed ?? 0);
@@ -2392,8 +2391,6 @@ function ReportCardsPage() {
                     <EmptyState icon="🗂" title="No completed jobs yet" desc="Generated ZIP files will appear here for re-download" />
                 ) : (
                     <Table
-                        // ── Fix Recent Jobs table columns ──
-                        // params and resultSummary are JSON strings — parse them inline
                         columns={[
                             {
                                 label: "Job ID",
