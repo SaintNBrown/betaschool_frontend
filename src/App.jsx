@@ -944,33 +944,168 @@ async function exportTimetablePDF({ timetable, schoolName }) {
     const doc = new JsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
     const pageWidth = doc.internal.pageSize.getWidth();
     const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
+
     const subtitle = `${timetable.className} — ${timetable.sessionName} | Version ${timetable.version} | Generated: ${new Date().toLocaleDateString()}`;
     const startY = pdfHeader(doc, { schoolName, title: "Weekly Timetable", subtitle, pageWidth });
-    const allTimes = [];
-    const seen = new Set();
-    DAYS.forEach(day => {
-        (timetable.schedule?.[day] || []).forEach(slot => {
-            const key = `${slot.startTime}–${slot.endTime}`;
-            if (!seen.has(key)) { seen.add(key); allTimes.push({ startTime: slot.startTime, endTime: slot.endTime }); }
+
+    // ── Step 1: collect all times and build a unified 30-min interval grid ──
+    const INTERVAL = 30; // minutes
+
+    // Convert "HH:MM" string → total minutes since midnight
+    const toMins = (t) => {
+        const [h, m] = t.split(":").map(Number);
+        return h * 60 + m;
+    };
+
+    // Convert total minutes → "H:MM AM/PM"
+    const minsToLabel = (mins) => {
+        const h24 = Math.floor(mins / 60);
+        const m = mins % 60;
+        const h12 = h24 % 12 || 12;
+        const ampm = h24 < 12 ? "AM" : "PM";
+        return `${h12}:${String(m).padStart(2, "0")} ${ampm}`;
+    };
+
+    // Find the earliest start and latest end across ALL days and slots
+    let minTime = Infinity;
+    let maxTime = -Infinity;
+    DAYS.forEach((day) => {
+        (timetable.schedule?.[day] || []).forEach((slot) => {
+            const s = toMins(slot.startTime);
+            const e = toMins(slot.endTime);
+            if (s < minTime) minTime = s;
+            if (e > maxTime) maxTime = e;
         });
     });
-    allTimes.sort((a, b) => a.startTime.localeCompare(b.startTime));
-    const head = [["Day", ...allTimes.map(t => `${fmtTime(t.startTime)}\n${fmtTime(t.endTime)}`)]];
-    const body = DAYS.map(day => {
+
+    if (minTime === Infinity) {
+        // Nothing to render — bail gracefully
+        doc.text("No schedule data found.", 14, startY + 10);
+        doc.save(`Timetable_${timetable.className}.pdf`);
+        return;
+    }
+
+    // Round minTime down and maxTime up to nearest interval boundary
+    minTime = Math.floor(minTime / INTERVAL) * INTERVAL;
+    maxTime = Math.ceil(maxTime / INTERVAL) * INTERVAL;
+
+    // Build the ordered array of interval start-points: [480, 510, 540, ...]
+    const intervals = [];
+    for (let t = minTime; t < maxTime; t += INTERVAL) {
+        intervals.push(t);
+    }
+
+    // ── Step 2: build header row ─────────────────────────────────────────────
+    // jsPDF-autotable supports `colSpan` in both head and body cells via the
+    // `{ content, colSpan, styles }` cell object syntax.
+    const head = [
+        [
+            { content: "Day", styles: { halign: "center" } },
+            ...intervals.map((t) => ({
+                content: minsToLabel(t),
+                styles: { halign: "center", fontSize: 8 },
+            })),
+        ],
+    ];
+
+    // ── Step 3: build body rows with colspan ─────────────────────────────────
+    const body = DAYS.map((day) => {
         const slots = timetable.schedule?.[day] || [];
-        const byKey = {};
-        slots.forEach(s => { byKey[`${s.startTime}–${s.endTime}`] = s; });
-        return [
-            day.slice(0, 3),
-            ...allTimes.map(t => {
-                const s = byKey[`${t.startTime}–${t.endTime}`];
-                if (!s) return "";
-                return s.subjectName || s.activityLabel || s.slotType || "";
-            }),
-        ];
+
+        // Map each slot by the interval index it starts at
+        // slotAt[i] = slot object if a slot starts at intervals[i], else null
+        const slotAt = new Array(intervals.length).fill(null);
+        const covered = new Set(); // interval indices occupied by a spanning slot
+
+        slots.forEach((slot) => {
+            const sMin = toMins(slot.startTime);
+            const eMin = toMins(slot.endTime);
+            const startIdx = intervals.indexOf(sMin);
+            if (startIdx === -1) return; // slot start doesn't align to grid — skip
+            const spanCount = Math.round((eMin - sMin) / INTERVAL);
+            slotAt[startIdx] = { slot, spanCount };
+            for (let k = startIdx; k < startIdx + spanCount; k++) covered.add(k);
+        });
+
+        // Build the cell array for this row
+        // Cells that are "covered" by a preceding colspan are simply omitted
+        // (autotable skips the correct number of columns automatically)
+        const cells = [{ content: day.slice(0, 3), styles: { fontStyle: "bold", halign: "left" } }];
+
+        for (let i = 0; i < intervals.length; ) {
+            if (slotAt[i]) {
+                const { slot, spanCount } = slotAt[i];
+                const label = slot.subjectName || slot.activityLabel || slot.slotType || "";
+                cells.push({
+                    content: label,
+                    colSpan: spanCount,
+                    styles: {
+                        halign: "center",
+                        fillColor: slot.slotType === "BREAK" || slot.activityLabel?.toLowerCase().includes("break")
+                            ? [225, 245, 238]   // soft green for breaks
+                            : slot.slotType === "DEVOTION" || slot.activityLabel?.toLowerCase().includes("devotion")
+                            ? [238, 237, 254]   // soft purple for devotion
+                            : [255, 255, 255],  // white for normal subjects
+                        textColor: [15, 15, 15],
+                    },
+                });
+                i += spanCount;
+            } else if (covered.has(i)) {
+                // This index is already covered by a previous cell's colspan — skip
+                i++;
+            } else {
+                // Genuinely empty interval
+                cells.push({ content: "", styles: { fillColor: [255, 255, 255] } });
+                i++;
+            }
+        }
+
+        return cells;
     });
-    doc.autoTable({ head, body, startY, styles: { font: "times", fontSize: 9, cellPadding: 4, halign: "center", valign: "middle", textColor: [15, 15, 15], lineColor: [120, 120, 120], lineWidth: 0.3 }, headStyles: { font: "times", fontStyle: "bold", fontSize: 9, fillColor: [20, 30, 48], textColor: [255, 255, 255], lineColor: [20, 30, 48], lineWidth: 0.3, halign: "center" }, columnStyles: { 0: { font: "times", fontStyle: "bold", halign: "left", fillColor: [220, 228, 240], textColor: [10, 10, 10] } }, alternateRowStyles: { fillColor: [238, 243, 250], textColor: [15, 15, 15] }, bodyStyles: { fillColor: [255, 255, 255], textColor: [15, 15, 15] }, margin: { left: 14, right: 14 } });
-    doc.save(`Timetable_${timetable.className}_${timetable.sessionName}.pdf`.replace(/\s+/g, "_"));
+
+    // ── Step 4: render ───────────────────────────────────────────────────────
+    doc.autoTable({
+        head,
+        body,
+        startY,
+        styles: {
+            font: "times",
+            fontSize: 9,
+            cellPadding: 4,
+            halign: "center",
+            valign: "middle",
+            textColor: [15, 15, 15],
+            lineColor: [120, 120, 120],
+            lineWidth: 0.3,
+        },
+        headStyles: {
+            font: "times",
+            fontStyle: "bold",
+            fontSize: 8,
+            fillColor: [20, 30, 48],
+            textColor: [255, 255, 255],
+            lineColor: [20, 30, 48],
+            lineWidth: 0.3,
+            halign: "center",
+        },
+        columnStyles: {
+            0: {
+                font: "times",
+                fontStyle: "bold",
+                halign: "left",
+                fillColor: [220, 228, 240],
+                textColor: [10, 10, 10],
+                cellWidth: 18, // fixed narrow width for the day label column
+            },
+        },
+        alternateRowStyles: { fillColor: [245, 247, 252] },
+        bodyStyles: { fillColor: [255, 255, 255], textColor: [15, 15, 15] },
+        margin: { left: 10, right: 10 },
+    });
+
+    doc.save(
+        `Timetable_${timetable.className}_${timetable.sessionName}.pdf`.replace(/\s+/g, "_")
+    );
 }
 
 async function exportReportCardPDF({ reportCard, schoolName }) {
