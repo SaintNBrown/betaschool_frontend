@@ -470,6 +470,11 @@ const api = {
     deleteTimetable: (timetableId) => apiFetch(`/timetables/${timetableId}`, { method: "DELETE" }),
     checkSlug: (slug) => apiFetch(`/public/schools/check-slug?slug=${encodeURIComponent(slug)}`),
     selfRegister: (data) => apiFetch("/public/schools/register", { method: "POST", body: JSON.stringify(data) }),
+    // Jobs
+createBulkReportCardJob: (data) => apiFetch("/jobs/bulk-report-cards", { method: "POST", body: JSON.stringify(data) }),
+getJob: (jobId) => apiFetch(`/jobs/${jobId}`),
+getJobDownloadUrl: (jobId) => `${BASE_URL}/jobs/${jobId}/download`,
+getRecentJobs: (type, status) => apiFetch(`/jobs?type=${type}&status=${status}`),
 };
 
 function extractId(val) {
@@ -1024,6 +1029,7 @@ function Sidebar({ role, currentPage, setPage, schoolName, onLogout }) {
             { id: "timetables", label: "Timetables", icon: "🗓" },
             { id: "config", label: "Score Config", icon: "⚖" },
             { id: "settings", label: "Settings", icon: "⚙" },
+            { id: "report-cards", label: "Report Cards", icon: "🗂" },
         ],
         TEACHER: [
             { id: "dashboard", label: "Dashboard", icon: "◈" },
@@ -2061,6 +2067,353 @@ function SchoolAdminDashboard({ user }) {
                     </div>
                 </Card>
             </div>
+        </div>
+    );
+}
+
+function ReportCardsPage() {
+    const { user } = useAuth();
+    const toast = useToast();
+
+    // ── Selectors state ──────────────────────────────────────────────────────
+    const [sessions, setSessions] = useState([]);
+    const [classSessions, setClassSessions] = useState([]);
+    const [terms, setTerms] = useState([]);
+    const [selectedSession, setSelectedSession] = useState("");
+    const [selectedCS, setSelectedCS] = useState("");
+    const [selectedTerm, setSelectedTerm] = useState("");
+    const [loadingSelectors, setLoadingSelectors] = useState(true);
+
+    // ── Active job state ─────────────────────────────────────────────────────
+    const [activeJob, setActiveJob] = useState(null);   // { jobId, status, progress_pct, result_summary }
+    const [creating, setCreating] = useState(false);
+    const pollRef = useRef(null);
+
+    // ── Recent completed jobs ────────────────────────────────────────────────
+    const [recentJobs, setRecentJobs] = useState([]);
+    const [loadingRecent, setLoadingRecent] = useState(true);
+
+    // ── Load selectors on mount ──────────────────────────────────────────────
+    useEffect(() => {
+        Promise.all([api.getSessions(), api.getClasses()])
+            .then(([s]) => setSessions(s.data || []))
+            .catch(() => toast.error("Failed to load sessions"))
+            .finally(() => setLoadingSelectors(false));
+    }, []);
+
+    useEffect(() => {
+        api.getRecentJobs("BULK_REPORT_CARD", "COMPLETED")
+            .then(r => setRecentJobs(r.data || []))
+            .catch(() => {})
+            .finally(() => setLoadingRecent(false));
+    }, []);
+
+    // ── Cascading selectors ──────────────────────────────────────────────────
+    const handleSelectSession = async (sessionId) => {
+        setSelectedSession(sessionId);
+        setSelectedCS("");
+        setSelectedTerm("");
+        setClassSessions([]);
+        setTerms([]);
+        if (!sessionId) return;
+        const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
+        setClassSessions(r.data || []);
+    };
+
+    const handleSelectCS = async (csId) => {
+        setSelectedCS(csId);
+        setSelectedTerm("");
+        setTerms([]);
+        if (!csId) return;
+        const r = await api.getTerms(csId).catch(() => ({ data: [] }));
+        setTerms(r.data || []);
+    };
+
+    // ── Polling ──────────────────────────────────────────────────────────────
+    const stopPolling = () => {
+        if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
+    };
+
+    const pollJob = async (jobId) => {
+        try {
+            const r = await api.getJob(jobId);
+            const job = r.data;
+            setActiveJob(job);
+            if (job.status === "COMPLETED" || job.status === "FAILED") {
+                stopPolling();
+                if (job.status === "COMPLETED") {
+                    toast.success(`All report cards generated — ${job.result_summary?.total ?? ""} cards ready.`);
+                    // Refresh recent jobs list
+                    api.getRecentJobs("BULK_REPORT_CARD", "COMPLETED")
+                        .then(r => setRecentJobs(r.data || []))
+                        .catch(() => {});
+                } else {
+                    toast.error("Job failed. Please try again.");
+                }
+            }
+        } catch (e) {
+            stopPolling();
+            toast.error("Lost contact with job — " + e.message);
+        }
+    };
+
+    useEffect(() => () => stopPolling(), []);
+
+    // ── Create job ───────────────────────────────────────────────────────────
+    const handleCreate = async () => {
+        if (!selectedCS || !selectedTerm) return;
+        setCreating(true);
+        try {
+            const r = await api.createBulkReportCardJob({
+                classSessionId: parseInt(selectedCS, 10),
+                termId: parseInt(selectedTerm, 10),
+            });
+            const jobId = r.data?.jobId ?? r.data;
+            const initialJob = { jobId, status: "PENDING", progress_pct: 0 };
+            setActiveJob(initialJob);
+            // Start polling immediately
+            pollRef.current = setInterval(() => pollJob(jobId), 3000);
+            // Also fire one immediately so UI updates fast
+            pollJob(jobId);
+        } catch (e) {
+            toast.error(e.message);
+        }
+        setCreating(false);
+    };
+
+    const handleDownload = (jobId) => {
+        const url = api.getJobDownloadUrl(jobId);
+        const a = document.createElement("a");
+        a.href = url;
+        a.setAttribute("Authorization", `Bearer ${getToken()}`);
+        // Use fetch to get the blob so auth header is included
+        fetch(url, { headers: { Authorization: `Bearer ${getToken()}` } })
+            .then(res => {
+                if (!res.ok) throw new Error("Download failed");
+                return res.blob();
+            })
+            .then(blob => {
+                const objectUrl = URL.createObjectURL(blob);
+                const link = document.createElement("a");
+                link.href = objectUrl;
+                const cs = classSessions.find(c => String(c.id) === String(selectedCS));
+                const term = terms.find(t => String(t.id) === String(selectedTerm));
+                link.download = `ReportCards_${cs?.className ?? "Class"}_Term${term?.termNumber ?? ""}.zip`.replace(/\s+/g, "_");
+                link.click();
+                URL.revokeObjectURL(objectUrl);
+            })
+            .catch(e => toast.error(e.message));
+    };
+
+    // ── Derived helpers ──────────────────────────────────────────────────────
+    const isRunning = activeJob && (activeJob.status === "PENDING" || activeJob.status === "RUNNING");
+    const isComplete = activeJob?.status === "COMPLETED";
+    const isFailed = activeJob?.status === "FAILED";
+    const pct = Math.min(100, Math.max(0, activeJob?.progress_pct ?? 0));
+
+    const statusColor = {
+        PENDING:   "var(--text-3)",
+        RUNNING:   "var(--accent)",
+        COMPLETED: "var(--accent-2)",
+        FAILED:    "var(--danger)",
+    };
+
+    const statusLabel = {
+        PENDING:   "Queued…",
+        RUNNING:   "Generating…",
+        COMPLETED: "Complete",
+        FAILED:    "Failed",
+    };
+
+    return (
+        <div className="fade-up">
+            <SectionHeader
+                title="Bulk Report Cards"
+                subtitle="Generate and download all student report cards for a class and term"
+            />
+
+            {/* ── Selector card ── */}
+            <Card style={{ marginBottom: 20 }}>
+                <h3 style={{ fontSize: 15, fontWeight: 700, fontFamily: "var(--font-head)", marginBottom: 16 }}>
+                    Select Class &amp; Term
+                </h3>
+                {loadingSelectors ? (
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14 }}>
+                        {[0,1,2].map(i => <div key={i} className="skeleton" style={{ height: 40, borderRadius: "var(--radius)" }} />)}
+                    </div>
+                ) : (
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14 }}>
+                        <Select label="Session" value={selectedSession} onChange={e => handleSelectSession(e.target.value)}>
+                            <option value="">Select session</option>
+                            {sessions.map(s => <option key={s.id} value={s.id}>{s.sessionName}</option>)}
+                        </Select>
+                        <Select label="Class" value={selectedCS} onChange={e => handleSelectCS(e.target.value)} disabled={!selectedSession}>
+                            <option value="">Select class</option>
+                            {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}</option>)}
+                        </Select>
+                        <Select label="Term" value={selectedTerm} onChange={e => setSelectedTerm(e.target.value)} disabled={!selectedCS}>
+                            <option value="">Select term</option>
+                            {terms.map(t => <option key={t.id} value={t.id}>Term {t.termNumber}</option>)}
+                        </Select>
+                    </div>
+                )}
+
+                <div style={{ marginTop: 20, display: "flex", alignItems: "center", gap: 14 }}>
+                    <Btn
+                        onClick={handleCreate}
+                        loading={creating}
+                        disabled={!selectedCS || !selectedTerm || isRunning}
+                        icon="⚙"
+                    >
+                        Generate All Report Cards
+                    </Btn>
+                    {isRunning && (
+                        <span style={{ fontSize: 12, color: "var(--text-2)" }}>
+                            A job is already running — wait for it to complete before starting another.
+                        </span>
+                    )}
+                </div>
+            </Card>
+
+            {/* ── Active job progress card ── */}
+            {activeJob && (
+                <Card className="fade-up" style={{ marginBottom: 20 }}>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+                        <div>
+                            <h3 style={{ fontSize: 15, fontWeight: 700, fontFamily: "var(--font-head)" }}>
+                                Job Progress
+                            </h3>
+                            <div style={{ fontSize: 12, color: "var(--text-3)", marginTop: 3 }}>
+                                Job ID: {activeJob.jobId}
+                            </div>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            {isRunning && <Spinner size={16} />}
+                            <Badge color={
+                                activeJob.status === "COMPLETED" ? "green" :
+                                activeJob.status === "FAILED"    ? "red"  :
+                                activeJob.status === "RUNNING"   ? "blue" : "default"
+                            }>
+                                {statusLabel[activeJob.status] ?? activeJob.status}
+                            </Badge>
+                        </div>
+                    </div>
+
+                    {/* Progress bar */}
+                    <div style={{
+                        height: 10, borderRadius: 99, background: "var(--bg-3)",
+                        overflow: "hidden", marginBottom: 8,
+                    }}>
+                        <div style={{
+                            height: "100%",
+                            width: `${pct}%`,
+                            borderRadius: 99,
+                            background: isFailed ? "var(--danger)" : isComplete ? "var(--accent-2)" : "var(--accent)",
+                            transition: "width .5s ease",
+                        }} />
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: "var(--text-2)", marginBottom: 16 }}>
+                        <span>{isRunning ? `Generating report cards… ${pct}%` : isComplete ? "All cards generated successfully" : isFailed ? "Job failed" : "Queued"}</span>
+                        <span style={{ fontWeight: 600, color: statusColor[activeJob.status] }}>{pct}%</span>
+                    </div>
+
+                    {/* Result summary */}
+                    {isComplete && activeJob.result_summary && (
+                        <div style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+                            gap: 12, marginBottom: 20,
+                        }}>
+                            {[
+                                { label: "Total Cards", value: activeJob.result_summary.total ?? "—", color: "blue" },
+                                { label: "Generated",   value: activeJob.result_summary.generated ?? "—", color: "green" },
+                                { label: "Skipped",     value: activeJob.result_summary.skipped ?? "—", color: "warn" },
+                                { label: "Failed",      value: activeJob.result_summary.failed ?? "—", color: "red" },
+                            ].map((s, i) => (
+                                <div key={i} style={{
+                                    padding: "12px 14px", background: "var(--bg-2)",
+                                    borderRadius: "var(--radius)", textAlign: "center",
+                                }}>
+                                    <div style={{
+                                        fontSize: 24, fontWeight: 800, fontFamily: "var(--font-head)",
+                                        color: s.color === "blue" ? "var(--accent)" : s.color === "green" ? "var(--accent-2)" : s.color === "warn" ? "var(--warn)" : "var(--danger)",
+                                    }}>{s.value}</div>
+                                    <div style={{ fontSize: 11, color: "var(--text-2)", marginTop: 3 }}>{s.label}</div>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    {/* Download button */}
+                    {isComplete && (
+                        <Btn variant="success" icon="⬇" onClick={() => handleDownload(activeJob.jobId)}>
+                            Download ZIP
+                        </Btn>
+                    )}
+
+                    {/* Failed state retry hint */}
+                    {isFailed && (
+                        <div style={{
+                            padding: "12px 14px", background: "var(--danger-dim)",
+                            border: "1px solid rgba(244,63,94,.3)", borderRadius: "var(--radius)",
+                            fontSize: 13, color: "var(--danger)",
+                        }}>
+                            ✕ The job failed. Check that all students have scores recorded for this term, then try again.
+                        </div>
+                    )}
+                </Card>
+            )}
+
+            {/* ── Recent completed jobs ── */}
+            <Card>
+                <h3 style={{ fontSize: 15, fontWeight: 700, fontFamily: "var(--font-head)", marginBottom: 16 }}>
+                    Recent Completed Jobs
+                </h3>
+                {loadingRecent ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {[0,1,2].map(i => <div key={i} className="skeleton" style={{ height: 52, borderRadius: "var(--radius)" }} />)}
+                    </div>
+                ) : recentJobs.length === 0 ? (
+                    <EmptyState icon="🗂" title="No completed jobs yet" desc="Generated ZIP files will appear here for re-download" />
+                ) : (
+                    <Table
+                        columns={[
+                            { label: "Job ID", render: r => <span style={{ fontFamily: "monospace", fontSize: 12 }}>{r.jobId ?? r.id}</span> },
+                            { label: "Class", render: r => r.classSessionName || r.meta?.className || "—" },
+                            { label: "Term", render: r => r.termNumber != null ? `Term ${r.termNumber}` : (r.meta?.termNumber != null ? `Term ${r.meta.termNumber}` : "—") },
+                            { label: "Cards", render: r => r.result_summary?.total ?? r.resultSummary?.total ?? "—" },
+                            { label: "Completed", render: r => r.completedAt ? new Date(r.completedAt).toLocaleString() : "—" },
+                            {
+                                label: "Download", render: r => (
+                                    <Btn size="sm" variant="success" icon="⬇"
+                                        onClick={() => {
+                                            const jobId = r.jobId ?? r.id;
+                                            fetch(api.getJobDownloadUrl(jobId), {
+                                                headers: { Authorization: `Bearer ${getToken()}` },
+                                            })
+                                            .then(res => { if (!res.ok) throw new Error("Download failed"); return res.blob(); })
+                                            .then(blob => {
+                                                const url = URL.createObjectURL(blob);
+                                                const a = document.createElement("a");
+                                                a.href = url;
+                                                a.download = `ReportCards_Job_${jobId}.zip`;
+                                                a.click();
+                                                URL.revokeObjectURL(url);
+                                            })
+                                            .catch(e => toast.error(e.message));
+                                        }}
+                                    >
+                                        ZIP
+                                    </Btn>
+                                )
+                            },
+                        ]}
+                        data={recentJobs}
+                        loading={loadingRecent}
+                        emptyMsg="No completed jobs"
+                    />
+                )}
+            </Card>
         </div>
     );
 }
@@ -4548,6 +4901,7 @@ function AppShell() {
             if (page === "timetables") return <TimetablesPage />;
             if (page === "config") return <SchoolConfigPage />;
             if (page === "settings") return <SettingsPage user={user} />;
+            if (page === "report-cards") return <ReportCardsPage />;
         }
 
         if (role === "TEACHER") {
