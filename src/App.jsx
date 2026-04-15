@@ -471,10 +471,10 @@ const api = {
     checkSlug: (slug) => apiFetch(`/public/schools/check-slug?slug=${encodeURIComponent(slug)}`),
     selfRegister: (data) => apiFetch("/public/schools/register", { method: "POST", body: JSON.stringify(data) }),
     // Jobs
-createBulkReportCardJob: (data) => apiFetch("/jobs/bulk-report-cards", { method: "POST", body: JSON.stringify(data) }),
-getJob: (jobId) => apiFetch(`/jobs/${jobId}`),
-getJobDownloadUrl: (jobId) => `${BASE_URL}/jobs/${jobId}/download`,
-getRecentJobs: (type, status) => apiFetch(`/jobs?type=${type}&status=${status}`),
+    createBulkReportCardJob: (data) => apiFetch("/jobs/bulk-report-cards", { method: "POST", body: JSON.stringify(data) }),
+    getJob: (jobId) => apiFetch(`/jobs/${jobId}`),
+    getJobDownloadUrl: (jobId) => `${BASE_URL}/jobs/${jobId}/download`,
+    getRecentJobs: (type, status) => apiFetch(`/jobs?type=${type}&status=${status}`),
 };
 
 function extractId(val) {
@@ -2104,7 +2104,7 @@ function ReportCardsPage() {
     useEffect(() => {
         api.getRecentJobs("BULK_REPORT_CARD", "COMPLETED")
             .then(r => setRecentJobs(r.data || []))
-            .catch(() => {})
+            .catch(() => { })
             .finally(() => setLoadingRecent(false));
     }, []);
 
@@ -2134,19 +2134,31 @@ function ReportCardsPage() {
         if (pollRef.current) { clearInterval(pollRef.current); pollRef.current = null; }
     };
 
+    // ── Fix pollJob: handle both r.data and r directly, and camelCase fields ──
     const pollJob = async (jobId) => {
         try {
             const r = await api.getJob(jobId);
-            const job = r.data;
-            setActiveJob(job);
-            if (job.status === "COMPLETED" || job.status === "FAILED") {
+            const job = r.data ?? r;
+
+            // Normalize fields from API shape → component shape
+            const normalized = {
+                ...job,
+                progress_pct: job.progressPct ?? job.progress_pct ?? 0,
+                result_summary: typeof job.resultSummary === "string"
+                    ? JSON.parse(job.resultSummary)
+                    : (job.resultSummary ?? job.result_summary ?? {}),
+            };
+
+            setActiveJob(normalized);
+
+            if (normalized.status === "COMPLETED" || normalized.status === "FAILED") {
                 stopPolling();
-                if (job.status === "COMPLETED") {
-                    toast.success(`All report cards generated — ${job.result_summary?.total ?? ""} cards ready.`);
-                    // Refresh recent jobs list
+                if (normalized.status === "COMPLETED") {
+                    const total = (normalized.result_summary?.generated ?? 0) + (normalized.result_summary?.failed ?? 0);
+                    toast.success(`All report cards generated — ${total} cards ready.`);
                     api.getRecentJobs("BULK_REPORT_CARD", "COMPLETED")
                         .then(r => setRecentJobs(r.data || []))
-                        .catch(() => {});
+                        .catch(() => { });
                 } else {
                     toast.error("Job failed. Please try again.");
                 }
@@ -2212,17 +2224,17 @@ function ReportCardsPage() {
     const pct = Math.min(100, Math.max(0, activeJob?.progress_pct ?? 0));
 
     const statusColor = {
-        PENDING:   "var(--text-3)",
-        RUNNING:   "var(--accent)",
+        PENDING: "var(--text-3)",
+        RUNNING: "var(--accent)",
         COMPLETED: "var(--accent-2)",
-        FAILED:    "var(--danger)",
+        FAILED: "var(--danger)",
     };
 
     const statusLabel = {
-        PENDING:   "Queued…",
-        RUNNING:   "Generating…",
+        PENDING: "Queued…",
+        RUNNING: "Generating…",
         COMPLETED: "Complete",
-        FAILED:    "Failed",
+        FAILED: "Failed",
     };
 
     return (
@@ -2239,7 +2251,7 @@ function ReportCardsPage() {
                 </h3>
                 {loadingSelectors ? (
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14 }}>
-                        {[0,1,2].map(i => <div key={i} className="skeleton" style={{ height: 40, borderRadius: "var(--radius)" }} />)}
+                        {[0, 1, 2].map(i => <div key={i} className="skeleton" style={{ height: 40, borderRadius: "var(--radius)" }} />)}
                     </div>
                 ) : (
                     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 14 }}>
@@ -2291,8 +2303,8 @@ function ReportCardsPage() {
                             {isRunning && <Spinner size={16} />}
                             <Badge color={
                                 activeJob.status === "COMPLETED" ? "green" :
-                                activeJob.status === "FAILED"    ? "red"  :
-                                activeJob.status === "RUNNING"   ? "blue" : "default"
+                                    activeJob.status === "FAILED" ? "red" :
+                                        activeJob.status === "RUNNING" ? "blue" : "default"
                             }>
                                 {statusLabel[activeJob.status] ?? activeJob.status}
                             </Badge>
@@ -2317,32 +2329,35 @@ function ReportCardsPage() {
                         <span style={{ fontWeight: 600, color: statusColor[activeJob.status] }}>{pct}%</span>
                     </div>
 
-                    {/* Result summary */}
-                    {isComplete && activeJob.result_summary && (
-                        <div style={{
-                            display: "grid",
-                            gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
-                            gap: 12, marginBottom: 20,
-                        }}>
-                            {[
-                                { label: "Total Cards", value: activeJob.result_summary.total ?? "—", color: "blue" },
-                                { label: "Generated",   value: activeJob.result_summary.generated ?? "—", color: "green" },
-                                { label: "Skipped",     value: activeJob.result_summary.skipped ?? "—", color: "warn" },
-                                { label: "Failed",      value: activeJob.result_summary.failed ?? "—", color: "red" },
-                            ].map((s, i) => (
-                                <div key={i} style={{
-                                    padding: "12px 14px", background: "var(--bg-2)",
-                                    borderRadius: "var(--radius)", textAlign: "center",
-                                }}>
-                                    <div style={{
-                                        fontSize: 24, fontWeight: 800, fontFamily: "var(--font-head)",
-                                        color: s.color === "blue" ? "var(--accent)" : s.color === "green" ? "var(--accent-2)" : s.color === "warn" ? "var(--warn)" : "var(--danger)",
-                                    }}>{s.value}</div>
-                                    <div style={{ fontSize: 11, color: "var(--text-2)", marginTop: 3 }}>{s.label}</div>
-                                </div>
-                            ))}
-                        </div>
-                    )}
+                    // ── Fix result summary stats — use generated+failed, no "total" field ──
+                    {isComplete && activeJob.result_summary && (() => {
+                        const s = activeJob.result_summary;
+                        const total = (s.generated ?? 0) + (s.failed ?? 0);
+                        return (
+                            <div style={{
+                                display: "grid",
+                                gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+                                gap: 12, marginBottom: 20,
+                            }}>
+                                {[
+                                    { label: "Total Cards", value: total, color: "blue" },
+                                    { label: "Generated", value: s.generated ?? 0, color: "green" },
+                                    { label: "Failed", value: s.failed ?? 0, color: "red" },
+                                ].map((stat, i) => (
+                                    <div key={i} style={{
+                                        padding: "12px 14px", background: "var(--bg-2)",
+                                        borderRadius: "var(--radius)", textAlign: "center",
+                                    }}>
+                                        <div style={{
+                                            fontSize: 24, fontWeight: 800, fontFamily: "var(--font-head)",
+                                            color: stat.color === "blue" ? "var(--accent)" : stat.color === "green" ? "var(--accent-2)" : "var(--danger)",
+                                        }}>{stat.value}</div>
+                                        <div style={{ fontSize: 11, color: "var(--text-2)", marginTop: 3 }}>{stat.label}</div>
+                                    </div>
+                                ))}
+                            </div>
+                        );
+                    })()}
 
                     {/* Download button */}
                     {isComplete && (
@@ -2371,36 +2386,65 @@ function ReportCardsPage() {
                 </h3>
                 {loadingRecent ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        {[0,1,2].map(i => <div key={i} className="skeleton" style={{ height: 52, borderRadius: "var(--radius)" }} />)}
+                        {[0, 1, 2].map(i => <div key={i} className="skeleton" style={{ height: 52, borderRadius: "var(--radius)" }} />)}
                     </div>
                 ) : recentJobs.length === 0 ? (
                     <EmptyState icon="🗂" title="No completed jobs yet" desc="Generated ZIP files will appear here for re-download" />
                 ) : (
                     <Table
+                        // ── Fix Recent Jobs table columns ──
+                        // params and resultSummary are JSON strings — parse them inline
                         columns={[
-                            { label: "Job ID", render: r => <span style={{ fontFamily: "monospace", fontSize: 12 }}>{r.jobId ?? r.id}</span> },
-                            { label: "Class", render: r => r.classSessionName || r.meta?.className || "—" },
-                            { label: "Term", render: r => r.termNumber != null ? `Term ${r.termNumber}` : (r.meta?.termNumber != null ? `Term ${r.meta.termNumber}` : "—") },
-                            { label: "Cards", render: r => r.result_summary?.total ?? r.resultSummary?.total ?? "—" },
-                            { label: "Completed", render: r => r.completedAt ? new Date(r.completedAt).toLocaleString() : "—" },
                             {
-                                label: "Download", render: r => (
+                                label: "Job ID",
+                                render: r => <span style={{ fontFamily: "monospace", fontSize: 12 }}>{r.id}</span>
+                            },
+                            {
+                                label: "Class",
+                                render: r => {
+                                    const params = typeof r.params === "string" ? JSON.parse(r.params) : r.params;
+                                    const cs = classSessions.find(c => String(c.id) === String(params?.classSessionId));
+                                    return cs?.className ?? `Class ID ${params?.classSessionId ?? "—"}`;
+                                }
+                            },
+                            {
+                                label: "Term",
+                                render: r => {
+                                    const params = typeof r.params === "string" ? JSON.parse(r.params) : r.params;
+                                    const term = terms.find(t => String(t.id) === String(params?.termId));
+                                    return term ? `Term ${term.termNumber}` : `Term ID ${params?.termId ?? "—"}`;
+                                }
+                            },
+                            {
+                                label: "Cards",
+                                render: r => {
+                                    const summary = typeof r.resultSummary === "string" ? JSON.parse(r.resultSummary) : r.resultSummary;
+                                    const total = (summary?.generated ?? 0) + (summary?.failed ?? 0);
+                                    return total || "—";
+                                }
+                            },
+                            {
+                                label: "Completed",
+                                render: r => r.completedAt ? new Date(r.completedAt).toLocaleString() : "—"
+                            },
+                            {
+                                label: "Download",
+                                render: r => (
                                     <Btn size="sm" variant="success" icon="⬇"
                                         onClick={() => {
-                                            const jobId = r.jobId ?? r.id;
-                                            fetch(api.getJobDownloadUrl(jobId), {
+                                            fetch(api.getJobDownloadUrl(r.id), {  // ← r.id not r.jobId
                                                 headers: { Authorization: `Bearer ${getToken()}` },
                                             })
-                                            .then(res => { if (!res.ok) throw new Error("Download failed"); return res.blob(); })
-                                            .then(blob => {
-                                                const url = URL.createObjectURL(blob);
-                                                const a = document.createElement("a");
-                                                a.href = url;
-                                                a.download = `ReportCards_Job_${jobId}.zip`;
-                                                a.click();
-                                                URL.revokeObjectURL(url);
-                                            })
-                                            .catch(e => toast.error(e.message));
+                                                .then(res => { if (!res.ok) throw new Error("Download failed"); return res.blob(); })
+                                                .then(blob => {
+                                                    const url = URL.createObjectURL(blob);
+                                                    const a = document.createElement("a");
+                                                    a.href = url;
+                                                    a.download = `ReportCards_Job_${r.id}.zip`;
+                                                    a.click();
+                                                    URL.revokeObjectURL(url);
+                                                })
+                                                .catch(e => toast.error(e.message));
                                         }}
                                     >
                                         ZIP
