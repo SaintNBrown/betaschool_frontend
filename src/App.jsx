@@ -2131,6 +2131,7 @@ function SchoolAdminDashboard({ user }) {
     const [teachers, setTeachers] = useState([]);
     const [loading, setLoading] = useState(true);
     const [studentCount, setStudentCount] = useState("—");
+    const [exporting, setExporting] = useState(false);
     const toast = useToast();
 
     useEffect(() => {
@@ -2145,12 +2146,60 @@ function SchoolAdminDashboard({ user }) {
         }).finally(() => setLoading(false));
     }, []);
 
+     const handleExport = async () => {
+        setExporting(true);
+        try {
+            const blob = await api.exportFullData();
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `${user.schoolName ?? "School"}_FullExport_${new Date().toISOString().slice(0, 10)}.zip`.replace(/\s+/g, "_");
+            a.click();
+            URL.revokeObjectURL(url);
+            toast.success("Export downloaded successfully.");
+        } catch (e) {
+            toast.error(e.message || "Export failed. Please try again.");
+        }
+        setExporting(false);
+    };
+
+
     return (
         <div className="fade-up">
-            <SectionHeader title="Welcome back" subtitle={currentSession ? `Active session: ${currentSession.sessionName}` : "No active session"} />
+            <SectionHeader 
+            title="Welcome back" 
+            subtitle={currentSession ? `Active session: ${currentSession.sessionName}` : "No active session"} 
+            action={
+                    <Btn
+                        variant="ghost"
+                        size="sm"
+                        icon={exporting ? null : "⬇"}
+                        loading={exporting}
+                        disabled={exporting}
+                        onClick={handleExport}
+                    >
+                        {exporting ? "Preparing export…" : "Export All Data"}
+                    </Btn>
+                } />
             {!currentSession && !loading && (
                 <div style={{ background: "var(--warn-dim)", border: "1px solid rgba(245,158,11,.3)", borderRadius: "var(--radius)", padding: "14px 18px", marginBottom: 22, fontSize: 13, color: "var(--warn)" }}>
                     ⚠ No current session. Go to <strong>Sessions</strong> to create one.
+                </div>
+            )}
+            {/* Slow-export notice — only shown while waiting */}
+            {exporting && (
+                <div style={{
+                    display: "flex", alignItems: "center", gap: 12,
+                    padding: "14px 18px", marginBottom: 24,
+                    background: "var(--accent-dim)",
+                    border: "1px solid rgba(79,142,247,0.3)",
+                    borderRadius: "var(--radius)",
+                    fontSize: 13, color: "var(--accent)",
+                }}>
+                    <Spinner size={16} color="var(--accent)" />
+                    <span>
+                        Preparing your full data export — this may take up to 30 seconds. Please keep this tab open.
+                    </span>
                 </div>
             )}
             <div className="stat-grid" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 14, marginBottom: 28 }}>
