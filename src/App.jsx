@@ -336,10 +336,11 @@ let _on401 = null;
 const setOn401Handler = (fn) => { _on401 = fn; };
 
 async function apiFetch(path, options = {}) {
-    const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+    const { _blobResponse, ...fetchOptions } = options; // extract flag, don't pass to fetch
+    const headers = { "Content-Type": "application/json", ...(fetchOptions.headers || {}) };
     if (_token) headers["Authorization"] = `Bearer ${_token}`;
-    const res = await fetch(`${BASE_URL}${path}`, { ...options, headers });
-    const body = await res.json().catch(() => ({}));
+    const res = await fetch(`${BASE_URL}${path}`, { ...fetchOptions, headers });
+
     if (!res.ok) {
         if (res.status === 401) {
             const stored = sessionStorage.getItem("bs_user");
@@ -359,19 +360,23 @@ async function apiFetch(path, options = {}) {
                         setToken(newToken);
                         sessionStorage.setItem("bs_user", JSON.stringify(updated));
                         headers["Authorization"] = `Bearer ${newToken}`;
-                        const retry = await fetch(`${BASE_URL}${path}`, { ...options, headers });
-                        const retryBody = await retry.json().catch(() => ({}));
-                        if (!retry.ok) throw new ApiError(retry.status, retryBody.message || "An error occurred");
-                        return retryBody;
+                        const retry = await fetch(`${BASE_URL}${path}`, { ...fetchOptions, headers });
+                        if (!retry.ok) {
+                            const retryBody = await retry.json().catch(() => ({}));
+                            throw new ApiError(retry.status, retryBody.message || "An error occurred");
+                        }
+                        return _blobResponse ? retry.blob() : retry.json().catch(() => ({})); // ← blob-aware retry
                     }
-                } catch { /* fall through to logout */ }
+                } catch (e) { if (e instanceof ApiError) throw e; /* fall through to logout */ }
             }
             if (_on401) _on401();
             throw new ApiError(401, "Your session has expired. Please sign in again.");
         }
+        const body = await res.json().catch(() => ({}));
         throw new ApiError(res.status, body.message || "An error occurred", body.fieldErrors || null);
     }
-    return body;
+
+    return _blobResponse ? res.blob() : res.json().catch(() => ({}));
 }
 
 const api = {
@@ -475,6 +480,9 @@ const api = {
     getJob: (jobId) => apiFetch(`/jobs/${jobId}`),
     getJobDownloadUrl: (jobId) => `${BASE_URL}/jobs/${jobId}/download`,
     getRecentJobs: (type, status) => apiFetch(`/jobs?type=${type}&status=${status}`),
+
+    // Data Export
+    exportFullData: () => apiFetch("/schools/export/full", { _blobResponse: true }),
 };
 
 function extractId(val) {
