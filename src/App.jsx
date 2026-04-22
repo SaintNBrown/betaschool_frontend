@@ -483,6 +483,25 @@ const api = {
 
     // Data Export
     exportFullData: () => apiFetch("/schools/export/full", { _blobResponse: true }),
+
+    // Both use FormData — do NOT set Content-Type manually (browser sets multipart boundary)
+    importStudents: (file) => {
+        const fd = new FormData(); fd.append('file', file);
+        return fetch(`${BASE_URL}/students/import`, {
+            method: 'POST', headers: { Authorization: `Bearer ${_token}` }, body: fd
+        }).then(r => r.json());
+    },
+
+    importScores: (examinationId, scoreType, file) => {
+        const fd = new FormData(); fd.append('file', file);
+        return fetch(`${BASE_URL}/examinations/${examinationId}/scores/import?scoreType=${scoreType}`, {
+            method: 'POST', headers: { Authorization: `Bearer ${_token}` }, body: fd
+        }).then(r => r.json());
+    },
+
+    // Templates — use anchor download (GET, returns binary)
+    downloadStudentTemplate: () => triggerDownload(`${BASE_URL}/students/import/template`),
+    downloadScoreTemplate: () => triggerDownload(`${BASE_URL}/examinations/scores/import/template`),
 };
 
 function extractId(val) {
@@ -1040,7 +1059,7 @@ async function exportTimetablePDF({ timetable, schoolName }) {
         // (autotable skips the correct number of columns automatically)
         const cells = [{ content: day.slice(0, 3), styles: { fontStyle: "bold", halign: "left" } }];
 
-        for (let i = 0; i < intervals.length; ) {
+        for (let i = 0; i < intervals.length;) {
             if (slotAt[i]) {
                 const { slot, spanCount } = slotAt[i];
                 const label = slot.subjectName || slot.activityLabel || slot.slotType || "";
@@ -1052,8 +1071,8 @@ async function exportTimetablePDF({ timetable, schoolName }) {
                         fillColor: slot.slotType === "BREAK" || slot.activityLabel?.toLowerCase().includes("break")
                             ? [225, 245, 238]   // soft green for breaks
                             : slot.slotType === "DEVOTION" || slot.activityLabel?.toLowerCase().includes("devotion")
-                            ? [238, 237, 254]   // soft purple for devotion
-                            : [255, 255, 255],  // white for normal subjects
+                                ? [238, 237, 254]   // soft purple for devotion
+                                : [255, 255, 255],  // white for normal subjects
                         textColor: [15, 15, 15],
                     },
                 });
@@ -2154,7 +2173,7 @@ function SchoolAdminDashboard({ user }) {
         }).finally(() => setLoading(false));
     }, []);
 
-     const handleExport = async () => {
+    const handleExport = async () => {
         setExporting(true);
         try {
             const blob = await api.exportFullData();
@@ -2174,10 +2193,10 @@ function SchoolAdminDashboard({ user }) {
 
     return (
         <div className="fade-up">
-            <SectionHeader 
-            title="Welcome back" 
-            subtitle={currentSession ? `Active session: ${currentSession.sessionName}` : "No active session"} 
-            action={
+            <SectionHeader
+                title="Welcome back"
+                subtitle={currentSession ? `Active session: ${currentSession.sessionName}` : "No active session"}
+                action={
                     <Btn
                         variant="ghost"
                         size="sm"
@@ -2997,6 +3016,16 @@ function SubjectsPage() {
     );
 }
 
+async function triggerDownload(url) {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${_token}` } });
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = res.headers.get('Content-Disposition')?.match(/filename="(.+)"/)?.[1] ?? 'template.xlsx';
+    a.click();
+    URL.revokeObjectURL(a.href);
+}
+
 function TeachersPage({ user }) {
     const [teachers, setTeachers] = useState([]);
     const [loading, setLoading] = useState(true);
@@ -3372,6 +3401,10 @@ function StudentsPage({ user }) {
     const [viewStudentLoading, setViewStudentLoading] = useState(false);
     const [loadingClassSessions, setLoadingClassSessions] = useState(false);
     const [loadingElectives, setLoadingElectives] = useState(false);
+    const [showImport, setShowImport] = useState(false);
+    const [importFile, setImportFile] = useState(null);
+    const [importing, setImporting] = useState(false);
+    const [importResult, setImportResult] = useState(null); // holds response after upload
     const toast = useToast();
 
     const load = useCallback(async () => {
@@ -3449,10 +3482,35 @@ function StudentsPage({ user }) {
         setViewStudentLoading(false);
     };
 
+    const handleImportStudents = async () => {
+        if (!importFile) return;
+        setImporting(true);
+        setImportResult(null);
+        try {
+            const r = await api.importStudents(importFile);
+            setImportResult(r.data ?? r);
+            toast.success("Import complete");
+            load();
+        } catch (e) { toast.error(e.message ?? "Import failed"); }
+        setImporting(false);
+    };
+
     return (
         <div className="fade-up">
-            <SectionHeader title="Students" subtitle={`${total} students enrolled`}
-                action={<Btn onClick={() => setShowCreate(true)} icon="+" size="sm">Add Student</Btn>} />
+            <SectionHeader
+                title="Students"
+                subtitle={`${total} students enrolled`}
+                action={
+                    <div style={{ display: "flex", gap: 8 }}>
+                        <Btn variant="ghost" size="sm" icon="⬇" onClick={() => api.downloadStudentTemplate()}>
+                            Template
+                        </Btn>
+                        <Btn variant="ghost" size="sm" icon="⬆" onClick={() => { setShowImport(true); setImportFile(null); setImportResult(null); }}>
+                            Import
+                        </Btn>
+                        <Btn size="sm" icon="+" onClick={() => setShowCreate(true)}>Add Student</Btn>
+                    </div>
+                } />
             <Card>
                 <div style={{ marginBottom: 14 }}>
                     <Input icon="🔍" placeholder="Search students by name…" value={search} onChange={e => { setSearch(e.target.value); setPage(0); }} />
@@ -3578,6 +3636,71 @@ function StudentsPage({ user }) {
                     <Btn variant="ghost" onClick={() => setViewStudent(null)}>Close</Btn>
                 </div>
             </Modal>
+            <Modal
+                open={showImport}
+                onClose={() => setShowImport(false)}
+                title="Import Students"
+                width={460}
+            >
+                {!importResult ? (
+                    <>
+                        <div style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 16, padding: "10px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)" }}>
+                            Upload an <strong>.xlsx</strong> file using the template format.
+                            <span
+                                style={{ marginLeft: 8, color: "var(--accent)", cursor: "pointer", textDecoration: "underline", fontSize: 12 }}
+                                onClick={() => api.downloadStudentTemplate()}
+                            >
+                                Download template
+                            </span>
+                        </div>
+                        <input
+                            type="file"
+                            accept=".xlsx,.xls,.csv"
+                            onChange={e => setImportFile(e.target.files?.[0] ?? null)}
+                            style={{ display: "block", width: "100%", marginBottom: 20, fontSize: 13, color: "var(--text-1)" }}
+                        />
+                        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                            <Btn variant="ghost" onClick={() => setShowImport(false)}>Cancel</Btn>
+                            <Btn loading={importing} disabled={!importFile} onClick={handleImportStudents}>
+                                Upload & Import
+                            </Btn>
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
+                            {[
+                                { label: "Total rows", value: importResult.totalRows ?? "—", color: "var(--accent)" },
+                                { label: "Imported", value: importResult.successCount ?? "—", color: "var(--accent-2)" },
+                                { label: "Failed", value: importResult.failureCount ?? "—", color: "var(--danger)" },
+                            ].map((s, i) => (
+                                <div key={i} style={{ padding: "12px 14px", background: "var(--bg-2)", borderRadius: "var(--radius)", textAlign: "center" }}>
+                                    <div style={{ fontSize: 24, fontWeight: 800, fontFamily: "var(--font-head)", color: s.color }}>{s.value}</div>
+                                    <div style={{ fontSize: 11, color: "var(--text-2)", marginTop: 3 }}>{s.label}</div>
+                                </div>
+                            ))}
+                        </div>
+                        {importResult.errors?.length > 0 && (
+                            <div style={{ maxHeight: 160, overflowY: "auto", marginBottom: 16, display: "flex", flexDirection: "column", gap: 4 }}>
+                                {importResult.errors.map((err, i) => (
+                                    <div key={i} style={{
+                                        fontSize: 12, color: "var(--danger)",
+                                        padding: "6px 10px", background: "var(--danger-dim)", borderRadius: "var(--radius)",
+                                        display: "flex", gap: 8,
+                                    }}>
+                                        <span style={{ fontWeight: 600, flexShrink: 0 }}>Row {err.row}:</span>
+                                        <span>{err.reason}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                            <Btn variant="ghost" onClick={() => { setImportFile(null); setImportResult(null); }}>Import Another</Btn>
+                            <Btn onClick={() => setShowImport(false)}>Done</Btn>
+                        </div>
+                    </>
+                )}
+            </Modal>
         </div>
     );
 }
@@ -3610,6 +3733,10 @@ function ExaminationsPage() {
     const [loadingStudents, setLoadingStudents] = useState(false);
     const [loadingClassSessions, setLoadingClassSessions] = useState(false);
     const [loadingTerms, setLoadingTerms] = useState(false);
+    const [showImportScores, setShowImportScores] = useState(null); // { exam, scoreType: "CA"|"EXAM" }
+    const [importScoreFile, setImportScoreFile] = useState(null);
+    const [importingScores, setImportingScores] = useState(false);
+    const [importScoreResult, setImportScoreResult] = useState(null);
     const toast = useToast();
 
     useEffect(() => {
@@ -3799,6 +3926,19 @@ function ExaminationsPage() {
         setSubmitting(false);
     };
 
+    const handleImportScores = async () => {
+        if (!importScoreFile || !showImportScores) return;
+        setImportingScores(true);
+        setImportScoreResult(null);
+        try {
+            const r = await api.importScores(showImportScores.exam.id, showImportScores.scoreType, importScoreFile);
+            setImportScoreResult(r.data ?? r);
+            toast.success("Score import complete");
+            if (selectedTerm) handleSelectTerm(selectedTerm);
+        } catch (e) { toast.error(e.message ?? "Import failed"); }
+        setImportingScores(false);
+    };
+
     return (
         <div className="fade-up">
             <SectionHeader title="Examinations" subtitle="Create exams and record results" />
@@ -3854,9 +3994,26 @@ function ExaminationsPage() {
                             {
                                 label: "Actions", render: r => (
                                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                                        <Btn size="sm" variant="warn" onClick={() => handleOpenBulkTestScores(r)}>CA Scores</Btn>
-                                        <Btn size="sm" variant="success" onClick={() => handleOpenBulk(r)}>Exam Results</Btn>
-                                        <Btn size="sm" variant="ghost" onClick={() => { setShowEdit(r); setEditForm({ examDate: r.examDate || "", examStartTime: "", durationMinutes: "", testMaxScore: effectiveTestMax(r), examMaxScore: effectiveExamMax(r) }); }}>Edit</Btn>
+                                        <Btn size="sm" variant="warn"
+                                            onClick={() => handleOpenBulkTestScores(r)}>
+                                            CA Scores
+                                        </Btn>
+                                        <Btn size="sm" variant="ghost" icon="⬆"
+                                            onClick={() => { setShowImportScores({ exam: r, scoreType: "CA" }); setImportScoreFile(null); setImportScoreResult(null); }}>
+                                            Import CA
+                                        </Btn>
+                                        <Btn size="sm" variant="success"
+                                            onClick={() => handleOpenBulk(r)}>
+                                            Exam Results
+                                        </Btn>
+                                        <Btn size="sm" variant="ghost" icon="⬆"
+                                            onClick={() => { setShowImportScores({ exam: r, scoreType: "EXAM" }); setImportScoreFile(null); setImportScoreResult(null); }}>
+                                            Import Exam
+                                        </Btn>
+                                        <Btn size="sm" variant="ghost"
+                                            onClick={() => { setShowEdit(r); setEditForm({ examDate: r.examDate || "", examStartTime: "", durationMinutes: "", testMaxScore: effectiveTestMax(r), examMaxScore: effectiveExamMax(r) }); }}>
+                                            Edit
+                                        </Btn>
                                     </div>
                                 )
                             },
@@ -3864,6 +4021,82 @@ function ExaminationsPage() {
                     </Card>
                 </div>
             )}
+
+            <Modal
+                open={!!showImportScores}
+                onClose={() => setShowImportScores(null)}
+                title={`Import ${showImportScores?.scoreType === "CA" ? "CA" : "Exam"} Scores — ${showImportScores?.exam?.subjectName ?? ""}`}
+                width={460}
+            >
+                {!importScoreResult ? (
+                    <>
+                        <div style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 16, padding: "10px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)" }}>
+                            Upload an <strong>.xlsx</strong> file. Max score for this exam:{" "}
+                            <strong>
+                                {showImportScores?.scoreType === "CA"
+                                    ? effectiveTestMax(showImportScores?.exam)
+                                    : effectiveExamMax(showImportScores?.exam)} pts
+                            </strong>.
+                            <span
+                                style={{ marginLeft: 8, color: "var(--accent)", cursor: "pointer", textDecoration: "underline", fontSize: 12 }}
+                                onClick={() => api.downloadScoreTemplate()}
+                            >
+                                Download template
+                            </span>
+                        </div>
+                        <input
+                            type="file"
+                            accept=".xlsx,.xls,.csv"
+                            onChange={e => setImportScoreFile(e.target.files?.[0] ?? null)}
+                            style={{ display: "block", width: "100%", marginBottom: 20, fontSize: 13, color: "var(--text-1)" }}
+                        />
+                        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                            <Btn variant="ghost" onClick={() => setShowImportScores(null)}>Cancel</Btn>
+                            <Btn
+                                loading={importingScores}
+                                disabled={!importScoreFile}
+                                variant={showImportScores?.scoreType === "CA" ? "warn" : "success"}
+                                onClick={handleImportScores}
+                            >
+                                Upload & Import
+                            </Btn>
+                        </div>
+                    </>
+                ) : (
+                    <>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
+                            {[
+                                { label: "Total rows", value: importResult.totalRows ?? "—", color: "var(--accent)" },
+                                { label: "Imported", value: importResult.successCount ?? "—", color: "var(--accent-2)" },
+                                { label: "Failed", value: importResult.failureCount ?? "—", color: "var(--danger)" },
+                            ].map((s, i) => (
+                                <div key={i} style={{ padding: "12px 14px", background: "var(--bg-2)", borderRadius: "var(--radius)", textAlign: "center" }}>
+                                    <div style={{ fontSize: 24, fontWeight: 800, fontFamily: "var(--font-head)", color: s.color }}>{s.value}</div>
+                                    <div style={{ fontSize: 11, color: "var(--text-2)", marginTop: 3 }}>{s.label}</div>
+                                </div>
+                            ))}
+                        </div>
+                        {importResult.errors?.length > 0 && (
+                            <div style={{ maxHeight: 160, overflowY: "auto", marginBottom: 16, display: "flex", flexDirection: "column", gap: 4 }}>
+                                {importResult.errors.map((err, i) => (
+                                    <div key={i} style={{
+                                        fontSize: 12, color: "var(--danger)",
+                                        padding: "6px 10px", background: "var(--danger-dim)", borderRadius: "var(--radius)",
+                                        display: "flex", gap: 8,
+                                    }}>
+                                        <span style={{ fontWeight: 600, flexShrink: 0 }}>Row {err.row}:</span>
+                                        <span>{err.reason}</span>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                            <Btn variant="ghost" onClick={() => { setImportScoreFile(null); setImportScoreResult(null); }}>Import Another</Btn>
+                            <Btn onClick={() => setShowImportScores(null)}>Done</Btn>
+                        </div>
+                    </>
+                )}
+            </Modal>
 
             <Modal open={showCreate} onClose={() => setShowCreate(false)} title="Create Examination" width={520}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
