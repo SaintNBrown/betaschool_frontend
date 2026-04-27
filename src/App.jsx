@@ -3016,6 +3016,20 @@ function SubjectsPage() {
     );
 }
 
+const downloadCredentials = (accounts) => {
+    const rows = [
+        ["Email", "Temporary Password"],
+        ...accounts.map(a => [a.email, a.temporaryPassword]),
+    ];
+    const csv = rows.map(r => r.join(",")).join("\n");
+    const blob = new Blob([csv], { type: "text/csv" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "student_credentials.csv";
+    a.click();
+    URL.revokeObjectURL(a.href);
+};
+
 async function triggerDownload(url) {
     const res = await fetch(url, { headers: { Authorization: `Bearer ${_token}` } });
     const blob = await res.blob();
@@ -3404,7 +3418,8 @@ function StudentsPage({ user }) {
     const [showImport, setShowImport] = useState(false);
     const [importFile, setImportFile] = useState(null);
     const [importing, setImporting] = useState(false);
-    const [importResult, setImportResult] = useState(null); // holds response after upload
+    const [importResult, setImportResult] = useState(null); 
+    const [importCreateAccounts, setImportCreateAccounts] = useState(false);
     const toast = useToast();
 
     const load = useCallback(async () => {
@@ -3483,17 +3498,25 @@ function StudentsPage({ user }) {
     };
 
     const handleImportStudents = async () => {
-        if (!importFile) return;
-        setImporting(true);
-        setImportResult(null);
-        try {
-            const r = await api.importStudents(importFile);
-            setImportResult(r.data ?? r);
-            toast.success("Import complete");
-            load();
-        } catch (e) { toast.error(e.message ?? "Import failed"); }
-        setImporting(false);
-    };
+    if (!importFile) return;
+    setImporting(true);
+    setImportResult(null);
+    try {
+        const fd = new FormData();
+        fd.append("file", importFile);
+        const res = await fetch(
+            `${BASE_URL}/students/import${importCreateAccounts ? "?createAccounts=true" : ""}`,
+            { method: "POST", headers: { Authorization: `Bearer ${getToken()}` }, body: fd }
+        );
+        const r = await res.json();
+        setImportResult(r.data ?? r);
+        toast.success("Import complete");
+        load();
+    } catch (e) { toast.error(e.message ?? "Import failed"); }
+    setImporting(false);
+};
+
+    
 
     return (
         <div className="fade-up">
@@ -3637,70 +3660,122 @@ function StudentsPage({ user }) {
                 </div>
             </Modal>
             <Modal
-                open={showImport}
-                onClose={() => setShowImport(false)}
-                title="Import Students"
-                width={460}
-            >
-                {!importResult ? (
-                    <>
-                        <div style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 16, padding: "10px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)" }}>
-                            Upload an <strong>.xlsx</strong> file using the template format.
-                            <span
-                                style={{ marginLeft: 8, color: "var(--accent)", cursor: "pointer", textDecoration: "underline", fontSize: 12 }}
-                                onClick={() => api.downloadStudentTemplate()}
-                            >
-                                Download template
-                            </span>
+    open={showImport}
+    onClose={() => { setShowImport(false); setImportFile(null); setImportResult(null); setImportCreateAccounts(false); }}
+    title="Import Students"
+    width={480}
+>
+    {!importResult ? (
+        <>
+            <div style={{ fontSize: 13, color: "var(--text-2)", marginBottom: 16, padding: "10px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)" }}>
+                Upload an <strong>.xlsx</strong> file using the template format.
+                <span
+                    style={{ marginLeft: 8, color: "var(--accent)", cursor: "pointer", textDecoration: "underline", fontSize: 12 }}
+                    onClick={() => api.downloadStudentTemplate()}
+                >
+                    Download template
+                </span>
+            </div>
+
+            <input
+                type="file"
+                accept=".xlsx,.xls"
+                onChange={e => setImportFile(e.target.files?.[0] ?? null)}
+                style={{ display: "block", width: "100%", marginBottom: 16, fontSize: 13, color: "var(--text-1)" }}
+            />
+
+            {/* createAccounts toggle */}
+            <label style={{
+                display: "flex", alignItems: "flex-start", gap: 10, cursor: "pointer",
+                padding: "12px 14px", background: "var(--bg-2)", borderRadius: "var(--radius)",
+                border: `1px solid ${importCreateAccounts ? "rgba(79,142,247,0.4)" : "var(--border)"}`,
+                marginBottom: 20, transition: "border-color .15s",
+            }}>
+                <input
+                    type="checkbox"
+                    checked={importCreateAccounts}
+                    onChange={e => setImportCreateAccounts(e.target.checked)}
+                    style={{ marginTop: 2, flexShrink: 0 }}
+                />
+                <div>
+                    <div style={{ fontSize: 13, fontWeight: 500, color: importCreateAccounts ? "var(--accent)" : "var(--text)" }}>
+                        Auto-create login accounts
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 3, lineHeight: 1.5 }}>
+                        Backend generates a temporary password for each student. A credentials CSV will be available to download after import.
+                    </div>
+                </div>
+            </label>
+
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                <Btn variant="ghost" onClick={() => setShowImport(false)}>Cancel</Btn>
+                <Btn loading={importing} disabled={!importFile} onClick={handleImportStudents}>
+                    Upload & Import
+                </Btn>
+            </div>
+        </>
+    ) : (
+        <>
+            {/* Stats */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 16 }}>
+                {[
+                    { label: "Total rows",  value: importResult.totalRows    ?? "—", color: "var(--accent)"   },
+                    { label: "Imported",    value: importResult.successCount ?? "—", color: "var(--accent-2)" },
+                    { label: "Failed",      value: importResult.failureCount ?? "—", color: "var(--danger)"   },
+                ].map((s, i) => (
+                    <div key={i} style={{ padding: "12px 14px", background: "var(--bg-2)", borderRadius: "var(--radius)", textAlign: "center" }}>
+                        <div style={{ fontSize: 24, fontWeight: 800, fontFamily: "var(--font-head)", color: s.color }}>{s.value}</div>
+                        <div style={{ fontSize: 11, color: "var(--text-2)", marginTop: 3 }}>{s.label}</div>
+                    </div>
+                ))}
+            </div>
+
+            {/* Credentials download — only shown when accounts were created */}
+            {importResult.createdAccounts?.length > 0 && (
+                <div style={{
+                    display: "flex", alignItems: "center", justifyContent: "space-between",
+                    padding: "10px 14px", background: "var(--accent-2-dim)",
+                    border: "1px solid rgba(52,211,153,0.3)", borderRadius: "var(--radius)", marginBottom: 16,
+                }}>
+                    <div>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: "var(--accent-2)" }}>
+                            ✓ {importResult.createdAccounts.length} login account{importResult.createdAccounts.length !== 1 ? "s" : ""} created
                         </div>
-                        <input
-                            type="file"
-                            accept=".xlsx,.xls,.csv"
-                            onChange={e => setImportFile(e.target.files?.[0] ?? null)}
-                            style={{ display: "block", width: "100%", marginBottom: 20, fontSize: 13, color: "var(--text-1)" }}
-                        />
-                        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-                            <Btn variant="ghost" onClick={() => setShowImport(false)}>Cancel</Btn>
-                            <Btn loading={importing} disabled={!importFile} onClick={handleImportStudents}>
-                                Upload & Import
-                            </Btn>
+                        <div style={{ fontSize: 11, color: "var(--text-2)", marginTop: 2 }}>
+                            Download credentials now — temporary passwords won't be shown again.
                         </div>
-                    </>
-                ) : (
-                    <>
-                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
-                            {[
-                                { label: "Total rows", value: importResult.totalRows ?? "—", color: "var(--accent)" },
-                                { label: "Imported", value: importResult.successCount ?? "—", color: "var(--accent-2)" },
-                                { label: "Failed", value: importResult.failureCount ?? "—", color: "var(--danger)" },
-                            ].map((s, i) => (
-                                <div key={i} style={{ padding: "12px 14px", background: "var(--bg-2)", borderRadius: "var(--radius)", textAlign: "center" }}>
-                                    <div style={{ fontSize: 24, fontWeight: 800, fontFamily: "var(--font-head)", color: s.color }}>{s.value}</div>
-                                    <div style={{ fontSize: 11, color: "var(--text-2)", marginTop: 3 }}>{s.label}</div>
-                                </div>
-                            ))}
+                    </div>
+                    <Btn size="sm" variant="success" icon="⬇" onClick={() => downloadCredentials(importResult.createdAccounts)}>
+                        Credentials CSV
+                    </Btn>
+                </div>
+            )}
+
+            {/* Row errors */}
+            {importResult.errors?.length > 0 && (
+                <div style={{ maxHeight: 160, overflowY: "auto", marginBottom: 16, display: "flex", flexDirection: "column", gap: 4 }}>
+                    {importResult.errors.map((err, i) => (
+                        <div key={i} style={{
+                            fontSize: 12, color: "var(--danger)", padding: "6px 10px",
+                            background: "var(--danger-dim)", borderRadius: "var(--radius)",
+                            display: "flex", gap: 8,
+                        }}>
+                            <span style={{ fontWeight: 600, flexShrink: 0 }}>Row {err.row}:</span>
+                            <span>{err.reason}</span>
                         </div>
-                        {importResult.errors?.length > 0 && (
-                            <div style={{ maxHeight: 160, overflowY: "auto", marginBottom: 16, display: "flex", flexDirection: "column", gap: 4 }}>
-                                {importResult.errors.map((err, i) => (
-                                    <div key={i} style={{
-                                        fontSize: 12, color: "var(--danger)",
-                                        padding: "6px 10px", background: "var(--danger-dim)", borderRadius: "var(--radius)",
-                                        display: "flex", gap: 8,
-                                    }}>
-                                        <span style={{ fontWeight: 600, flexShrink: 0 }}>Row {err.row}:</span>
-                                        <span>{err.reason}</span>
-                                    </div>
-                                ))}
-                            </div>
-                        )}
-                        <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
-                            <Btn variant="ghost" onClick={() => { setImportFile(null); setImportResult(null); }}>Import Another</Btn>
-                            <Btn onClick={() => setShowImport(false)}>Done</Btn>
-                        </div>
-                    </>
-                )}
-            </Modal>
+                    ))}
+                </div>
+            )}
+
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+                <Btn variant="ghost" onClick={() => { setImportFile(null); setImportResult(null); setImportCreateAccounts(false); }}>
+                    Import Another
+                </Btn>
+                <Btn onClick={() => { setShowImport(false); setImportResult(null); setImportCreateAccounts(false); }}>Done</Btn>
+            </div>
+        </>
+    )}
+</Modal>
         </div>
     );
 }
@@ -4066,9 +4141,9 @@ function ExaminationsPage() {
                     <>
                         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12, marginBottom: 20 }}>
                             {[
-                                { label: "Total rows", value: importResult.totalRows ?? "—", color: "var(--accent)" },
-                                { label: "Imported", value: importResult.successCount ?? "—", color: "var(--accent-2)" },
-                                { label: "Failed", value: importResult.failureCount ?? "—", color: "var(--danger)" },
+                                { label: "Total rows", value: importScoreResult.totalRows ?? "—", color: "var(--accent)" },
+                                { label: "Imported", value: importScoreResult.successCount ?? "—", color: "var(--accent-2)" },
+                                { label: "Failed", value: importScoreResult.failureCount ?? "—", color: "var(--danger)" },
                             ].map((s, i) => (
                                 <div key={i} style={{ padding: "12px 14px", background: "var(--bg-2)", borderRadius: "var(--radius)", textAlign: "center" }}>
                                     <div style={{ fontSize: 24, fontWeight: 800, fontFamily: "var(--font-head)", color: s.color }}>{s.value}</div>
@@ -4076,9 +4151,9 @@ function ExaminationsPage() {
                                 </div>
                             ))}
                         </div>
-                        {importResult.errors?.length > 0 && (
+                        {importScoreResult.errors?.length > 0 && (
                             <div style={{ maxHeight: 160, overflowY: "auto", marginBottom: 16, display: "flex", flexDirection: "column", gap: 4 }}>
-                                {importResult.errors.map((err, i) => (
+                                {importScoreResult.errors.map((err, i) => (
                                     <div key={i} style={{
                                         fontSize: 12, color: "var(--danger)",
                                         padding: "6px 10px", background: "var(--danger-dim)", borderRadius: "var(--radius)",
