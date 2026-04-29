@@ -3026,7 +3026,9 @@ const downloadCredentials = (accounts) => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = "student_credentials.csv";
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(a.href);
 };
 
@@ -3036,7 +3038,9 @@ async function triggerDownload(url) {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
     a.download = res.headers.get('Content-Disposition')?.match(/filename="(.+)"/)?.[1] ?? 'template.xlsx';
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(a.href);
 }
 
