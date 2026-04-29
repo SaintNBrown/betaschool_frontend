@@ -3423,7 +3423,7 @@ function StudentsPage({ user }) {
     const [importFile, setImportFile] = useState(null);
     const [importing, setImporting] = useState(false);
     const [importResult, setImportResult] = useState(null); 
-    const [importCreateAccounts, setImportCreateAccounts] = useState(false);
+    const [importCreateAccounts, setImportCreateAccounts] = useState(true);
     const toast = useToast();
 
     const load = useCallback(async () => {
