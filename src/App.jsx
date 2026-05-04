@@ -3007,7 +3007,7 @@ function SubjectsPage() {
                             subjects.map(s => (
                                 <div key={s.id} style={{ padding: "8px 16px", background: "var(--bg-2)", border: "1px solid var(--border)", borderRadius: 99, fontSize: 13, fontWeight: 500, display: "flex", alignItems: "center", gap: 6 }}>
                                     📚 {s.name}
-                                    <span style={{ fontSize: 11, color: "var(--text-3)", background: "var(--bg-3)", padding: "2px 6px", borderRadius: 99 }}>#{s.id}</span>
+                                    <span style={{ fontSize: 11, color: "var(--text-3)", background: "var(--bg-3)", padding: "2px 6px", borderRadius: 99 }}>#{subjects.indexOf(s) + 1}</span>
                                 </div>
                             ))}
                 </div>
