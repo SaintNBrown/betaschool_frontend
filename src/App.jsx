@@ -511,6 +511,9 @@ const api = {
     },
     downloadCaTemplate: () => triggerDownload(`${BASE_URL}/examinations/scores/import/ca/template`),
     downloadExamTemplate: () => triggerDownload(`${BASE_URL}/examinations/scores/import/exam/template`),
+
+    getTimetableConflicts: (classSessionId) => apiFetch(`/timetables/class-sessions/${classSessionId}/conflicts`),
+
 };
 
 function extractId(val) {
@@ -4034,7 +4037,10 @@ function ExaminationsPage() {
     const [scoreConfig, setScoreConfig] = useState({ caWeight: 40, examWeight: 60 });
     const [showCreate, setShowCreate] = useState(false);
     const [creating, setCreating] = useState(false);
-    const [examForm, setExamForm] = useState({ termId: "", classSubjectId: "", examDate: "", examStartTime: "", durationMinutes: "", testMaxScore: "", examMaxScore: "" });
+    const [examForm, setExamForm] = useState({
+        termId: "", classSubjectId: "", examDate: "",
+        examStartTime: "", durationMinutes: "", testMaxScore: "", examMaxScore: "",
+    });
     const [showBulkResults, setShowBulkResults] = useState(null);
     const [showBulkTestScores, setShowBulkTestScores] = useState(null);
     const [students, setStudents] = useState([]);
@@ -4044,26 +4050,35 @@ function ExaminationsPage() {
     const [existingTestScoreIds, setExistingTestScoreIds] = useState({});
     const [submitting, setSubmitting] = useState(false);
     const [showEdit, setShowEdit] = useState(null);
-    const [editForm, setEditForm] = useState({ examDate: "", examStartTime: "", durationMinutes: "", testMaxScore: "", examMaxScore: "" });
+    const [editForm, setEditForm] = useState({
+        examDate: "", examStartTime: "", durationMinutes: "", testMaxScore: "", examMaxScore: "",
+    });
     const [editing, setEditing] = useState(false);
     const [loadingStudents, setLoadingStudents] = useState(false);
     const [loadingClassSessions, setLoadingClassSessions] = useState(false);
     const [loadingTerms, setLoadingTerms] = useState(false);
-    const [showImportScores, setShowImportScores] = useState(null);
+    // FIX: removed importScoreFile / importScoreResult — ImportScoresModal is self-contained
+    const [showImportScores, setShowImportScores] = useState(null); // { exam, scoreType }
     const toast = useToast();
 
     useEffect(() => {
-        Promise.all([api.getSessions(), api.getScoreConfig().catch(() => ({ data: { caWeight: 40, examWeight: 60 } }))]).then(([sessRes, cfgRes]) => {
+        Promise.all([
+            api.getSessions(),
+            api.getScoreConfig().catch(() => ({ data: { caWeight: 40, examWeight: 60 } })),
+        ]).then(([sessRes, cfgRes]) => {
             setSessions(sessRes.data || []);
             if (cfgRes.data) setScoreConfig(cfgRes.data);
         }).catch(() => { });
     }, []);
 
+    // NOTE: ExaminationSummary from the API does not include testMaxScore /
+    // examMaxScore — these fall back to school config weights, which is correct.
     const effectiveTestMax = (exam) => exam?.testMaxScore ?? scoreConfig.caWeight ?? 40;
     const effectiveExamMax = (exam) => exam?.examMaxScore ?? scoreConfig.examWeight ?? 60;
 
     const handleSelectSession = async (sessionId) => {
-        setSelectedSession(sessionId); setSelectedCS(""); setSelectedTerm(""); setExams([]);
+        setSelectedSession(sessionId);
+        setSelectedCS(""); setSelectedTerm(""); setExams([]);
         setClassSessions([]); setTerms([]); setClassSubjects([]);
         if (!sessionId) return;
         setLoadingClassSessions(true);
@@ -4073,7 +4088,8 @@ function ExaminationsPage() {
     };
 
     const handleSelectCS = async (csId) => {
-        setSelectedCS(csId); setSelectedTerm(""); setExams([]); setStudents([]);
+        setSelectedCS(csId);
+        setSelectedTerm(""); setExams([]); setStudents([]);
         setTerms([]); setClassSubjects([]);
         if (!csId) return;
         setLoadingTerms(true);
@@ -4081,7 +4097,8 @@ function ExaminationsPage() {
             api.getTerms(csId).catch(() => ({ data: [] })),
             api.getClassSubjects(csId).catch(() => ({ data: [] })),
         ]);
-        setTerms(t.data || []); setClassSubjects(subj.data || []);
+        setTerms(t.data || []);
+        setClassSubjects(subj.data || []);
         setLoadingTerms(false);
     };
 
@@ -4097,14 +4114,18 @@ function ExaminationsPage() {
     const handleCreateExam = async () => {
         setCreating(true);
         try {
-            const payload = { termId: parseInt(examForm.termId, 10), classSubjectId: parseInt(examForm.classSubjectId, 10) };
+            const payload = {
+                termId: parseInt(examForm.termId, 10),
+                classSubjectId: parseInt(examForm.classSubjectId, 10),
+            };
             if (examForm.examDate) payload.examDate = examForm.examDate;
             if (examForm.examStartTime) payload.examStartTime = examForm.examStartTime;
             if (examForm.durationMinutes) payload.durationMinutes = parseInt(examForm.durationMinutes, 10);
             if (examForm.testMaxScore) payload.testMaxScore = parseFloat(examForm.testMaxScore);
             if (examForm.examMaxScore) payload.examMaxScore = parseFloat(examForm.examMaxScore);
             await api.createExamination(payload);
-            toast.success("Examination created"); setShowCreate(false);
+            toast.success("Examination created");
+            setShowCreate(false);
             if (selectedTerm) handleSelectTerm(selectedTerm);
         } catch (e) { toast.error(e.message); }
         setCreating(false);
@@ -4120,7 +4141,8 @@ function ExaminationsPage() {
             if (editForm.testMaxScore) payload.testMaxScore = parseFloat(editForm.testMaxScore);
             if (editForm.examMaxScore) payload.examMaxScore = parseFloat(editForm.examMaxScore);
             await api.updateExamination(showEdit.id, payload);
-            toast.success("Examination updated"); setShowEdit(null);
+            toast.success("Examination updated");
+            setShowEdit(null);
             if (selectedTerm) handleSelectTerm(selectedTerm);
         } catch (e) { toast.error(e.message); }
         setEditing(false);
@@ -4139,22 +4161,14 @@ function ExaminationsPage() {
             const enrolled = studentsRes.data || [];
             const examScores = existingRes.data?.examScores || {};
             const resultIds = existingRes.data?.resultIds || {};
-
-            // Normalize all keys to strings to ensure consistent lookup
-            const normalizedResultIds = Object.fromEntries(
-                Object.entries(resultIds).map(([k, v]) => [String(k), v])
-            );
-            const normalizedExamScores = Object.fromEntries(
-                Object.entries(examScores).map(([k, v]) => [String(k), v])
-            );
-
+            // Normalize all keys to strings
+            const normResultIds = Object.fromEntries(Object.entries(resultIds).map(([k, v]) => [String(k), v]));
+            const normExamScores = Object.fromEntries(Object.entries(examScores).map(([k, v]) => [String(k), v]));
             setStudents(enrolled);
-            setExistingResultIds(normalizedResultIds);
+            setExistingResultIds(normResultIds);
             const initial = {};
             enrolled.forEach(s => {
-                initial[s.id] = normalizedExamScores[String(s.id)] != null
-                    ? String(normalizedExamScores[String(s.id)])
-                    : "";
+                initial[s.id] = normExamScores[String(s.id)] != null ? String(normExamScores[String(s.id)]) : "";
             });
             setScores(initial);
         } catch { toast.error("Failed to load enrolled students"); }
@@ -4174,10 +4188,15 @@ function ExaminationsPage() {
             const enrolled = studentsRes.data || [];
             const caScores = existingRes.data?.testScores || {};
             const testScoreIds = existingRes.data?.testScoreIds || {};
+            // FIX: normalize keys consistently, same as handleOpenBulk
+            const normTestScoreIds = Object.fromEntries(Object.entries(testScoreIds).map(([k, v]) => [String(k), v]));
+            const normCaScores = Object.fromEntries(Object.entries(caScores).map(([k, v]) => [String(k), v]));
             setStudents(enrolled);
-            setExistingTestScoreIds(testScoreIds);
+            setExistingTestScoreIds(normTestScoreIds);
             const initial = {};
-            enrolled.forEach(s => { initial[s.id] = caScores[s.id] != null ? String(caScores[s.id]) : ""; });
+            enrolled.forEach(s => {
+                initial[s.id] = normCaScores[String(s.id)] != null ? String(normCaScores[String(s.id)]) : "";
+            });
             setTestScores(initial);
         } catch { toast.error("Failed to load enrolled students"); }
         setLoadingStudents(false);
@@ -4190,30 +4209,17 @@ function ExaminationsPage() {
         try {
             const updates = entries.filter(([sid]) => existingResultIds[String(sid)] != null);
             const inserts = entries.filter(([sid]) => existingResultIds[String(sid)] == null);
-
             const promises = [
-                ...updates.map(([sid, sc]) =>
-                    api.updateResult(existingResultIds[String(sid)], { score: parseFloat(sc) })
-                ),
+                ...updates.map(([sid, sc]) => api.updateResult(existingResultIds[String(sid)], { score: parseFloat(sc) })),
             ];
-
             if (inserts.length > 0) {
-                promises.push(
-                    api.bulkRecordResults(
-                        showBulkResults.id,
-                        inserts.map(([sid, sc]) => ({
-                            studentId: parseInt(sid),
-                            score: parseFloat(sc),
-                        }))
-                    )
-                );
+                promises.push(api.bulkRecordResults(
+                    showBulkResults.id,
+                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc) }))
+                ));
             }
-
             await Promise.all(promises);
-            const isUpdate = updates.length > 0;
-            toast.success(
-                `${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${isUpdate && inserts.length === 0 ? "updated" : "saved"}`
-            );
+            toast.success(`${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${updates.length > 0 && inserts.length === 0 ? "updated" : "saved"}`);
             setShowBulkResults(null);
         } catch (e) { toast.error(e.message); }
         setSubmitting(false);
@@ -4222,23 +4228,22 @@ function ExaminationsPage() {
     const handleBulkTestScoreSubmit = async () => {
         const entries = Object.entries(testScores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
         if (entries.length === 0) { toast.warn("Enter at least one score"); return; }
-        const isUpdate = Object.values(existingTestScoreIds).some(id => id != null);
         setSubmitting(true);
         try {
-            const updates = entries.filter(([sid]) => existingTestScoreIds[sid] != null);
-            const inserts = entries.filter(([sid]) => existingTestScoreIds[sid] == null);
+            const updates = entries.filter(([sid]) => existingTestScoreIds[String(sid)] != null);
+            const inserts = entries.filter(([sid]) => existingTestScoreIds[String(sid)] == null);
             await Promise.all([
-                ...updates.map(([sid, sc]) => api.updateTestScore(existingTestScoreIds[sid], { score: parseFloat(sc) })),
-                inserts.length > 0 && api.bulkRecordTestScores(showBulkTestScores.id,
-                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc), testScoreId: null }))
+                ...updates.map(([sid, sc]) => api.updateTestScore(existingTestScoreIds[String(sid)], { score: parseFloat(sc) })),
+                inserts.length > 0 && api.bulkRecordTestScores(
+                    showBulkTestScores.id,
+                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc) }))
                 ),
             ].filter(Boolean));
-            toast.success(`${entries.length} CA score${entries.length !== 1 ? "s" : ""} ${isUpdate ? "updated" : "saved"}`);
+            toast.success(`${entries.length} CA score${entries.length !== 1 ? "s" : ""} ${updates.length > 0 && inserts.length === 0 ? "updated" : "saved"}`);
             setShowBulkTestScores(null);
         } catch (e) { toast.error(e.message); }
         setSubmitting(false);
     };
-
 
     return (
         <div className="fade-up">
@@ -4249,38 +4254,26 @@ function ExaminationsPage() {
                         <option value="">Select session</option>
                         {sessions.map(s => <option key={s.id} value={s.id}>{s.sessionName}</option>)}
                     </Select>
-
-                    {loadingClassSessions ? (
-                        <SelectLoader label="Class" />
-                    ) : (
-                        <Select label="Class" value={selectedCS}
-                            onChange={e => handleSelectCS(e.target.value)}
-                            disabled={!selectedSession}>
+                    {loadingClassSessions ? <SelectLoader label="Class" /> : (
+                        <Select label="Class" value={selectedCS} onChange={e => handleSelectCS(e.target.value)} disabled={!selectedSession}>
                             <option value="">Select class</option>
-                            {classSessions.map(cs => (
-                                <option key={cs.id} value={cs.id}>{cs.className}</option>
-                            ))}
+                            {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}</option>)}
                         </Select>
                     )}
-
-                    {loadingTerms ? (
-                        <SelectLoader label="Term" />
-                    ) : (
-                        <Select label="Term" value={selectedTerm}
-                            onChange={e => handleSelectTerm(e.target.value)}
-                            disabled={!selectedCS}>
+                    {loadingTerms ? <SelectLoader label="Term" /> : (
+                        <Select label="Term" value={selectedTerm} onChange={e => handleSelectTerm(e.target.value)} disabled={!selectedCS}>
                             <option value="">Select term</option>
-                            {terms.map(t => (
-                                <option key={t.id} value={t.id}>Term {t.termNumber}</option>
-                            ))}
+                            {terms.map(t => <option key={t.id} value={t.id}>Term {t.termNumber}</option>)}
                         </Select>
                     )}
                 </div>
             </Card>
+
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
                 <Badge color="blue">CA: {scoreConfig.caWeight} pts</Badge>
                 <Badge color="purple">Exam: {scoreConfig.examWeight} pts</Badge>
             </div>
+
             {selectedTerm && (
                 <div className="fade-up-1">
                     <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
@@ -4295,26 +4288,12 @@ function ExaminationsPage() {
                             {
                                 label: "Actions", render: r => (
                                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                                        <Btn size="sm" variant="warn"
-                                            onClick={() => handleOpenBulkTestScores(r)}>
-                                            CA Scores
-                                        </Btn>
-                                        <Btn size="sm" variant="ghost" icon="⬆"
-                                            onClick={() => { setShowImportScores({ exam: r, scoreType: "CA" }); setImportScoreFile(null); setImportScoreResult(null); }}>
-                                            Import CA
-                                        </Btn>
-                                        <Btn size="sm" variant="success"
-                                            onClick={() => handleOpenBulk(r)}>
-                                            Exam Results
-                                        </Btn>
-                                        <Btn size="sm" variant="ghost" icon="⬆"
-                                            onClick={() => { setShowImportScores({ exam: r, scoreType: "EXAM" }); setImportScoreFile(null); setImportScoreResult(null); }}>
-                                            Import Exam
-                                        </Btn>
-                                        <Btn size="sm" variant="ghost"
-                                            onClick={() => { setShowEdit(r); setEditForm({ examDate: r.examDate || "", examStartTime: "", durationMinutes: "", testMaxScore: effectiveTestMax(r), examMaxScore: effectiveExamMax(r) }); }}>
-                                            Edit
-                                        </Btn>
+                                        <Btn size="sm" variant="warn" onClick={() => handleOpenBulkTestScores(r)}>CA Scores</Btn>
+                                        {/* FIX: removed stale setImportScoreFile / setImportScoreResult calls */}
+                                        <Btn size="sm" variant="ghost" icon="⬆" onClick={() => setShowImportScores({ exam: r, scoreType: "CA" })}>Import CA</Btn>
+                                        <Btn size="sm" variant="success" onClick={() => handleOpenBulk(r)}>Exam Results</Btn>
+                                        <Btn size="sm" variant="ghost" icon="⬆" onClick={() => setShowImportScores({ exam: r, scoreType: "EXAM" })}>Import Exam</Btn>
+                                        <Btn size="sm" variant="ghost" onClick={() => { setShowEdit(r); setEditForm({ examDate: r.examDate || "", examStartTime: "", durationMinutes: "", testMaxScore: effectiveTestMax(r), examMaxScore: effectiveExamMax(r) }); }}>Edit</Btn>
                                     </div>
                                 )
                             },
@@ -4323,6 +4302,7 @@ function ExaminationsPage() {
                 </div>
             )}
 
+            {/* FIX: ImportScoresModal manages its own file/result state internally */}
             <ImportScoresModal
                 open={!!showImportScores}
                 onClose={() => setShowImportScores(null)}
@@ -4381,25 +4361,21 @@ function ExaminationsPage() {
                     Exam score — max {effectiveExamMax(showBulkResults)} pts
                 </div>
                 <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {loadingStudents ? (
-                        <ScoreInputSkeleton rows={6} />
-                    ) : students.length === 0 ? (
+                    {loadingStudents ? <ScoreInputSkeleton rows={6} /> : students.length === 0 ? (
                         <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
-                    ) : (
-                        students.map(s => {
-                            const max = effectiveExamMax(showBulkResults);
-                            const raw = parseFloat(scores[s.id]);
-                            return (
-                                <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
-                                    <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
-                                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                                        <Input type="number" placeholder={`0–${max}`} value={scores[s.id] || ""} onChange={e => setScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center" }} />
-                                        {scores[s.id] !== "" && !isNaN(raw) && <Badge color={gradeColor(gradeScore(raw / max * 100))}>{gradeScore(raw / max * 100)}</Badge>}
-                                    </div>
+                    ) : students.map(s => {
+                        const max = effectiveExamMax(showBulkResults);
+                        const raw = parseFloat(scores[s.id]);
+                        return (
+                            <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
+                                <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+                                    <Input type="number" placeholder={`0–${max}`} value={scores[s.id] || ""} onChange={e => setScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center" }} />
+                                    {scores[s.id] !== "" && !isNaN(raw) && <Badge color={gradeColor(gradeScore(raw / max * 100))}>{gradeScore(raw / max * 100)}</Badge>}
                                 </div>
-                            );
-                        })
-                    )}
+                            </div>
+                        );
+                    })}
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulkResults(null)}>Cancel</Btn>
@@ -4414,18 +4390,14 @@ function ExaminationsPage() {
                     CA/test score — max {effectiveTestMax(showBulkTestScores)} pts
                 </div>
                 <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {loadingStudents ? (
-                        <ScoreInputSkeleton rows={6} />
-                    ) : students.length === 0 ? (
+                    {loadingStudents ? <ScoreInputSkeleton rows={6} /> : students.length === 0 ? (
                         <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
-                    ) : (
-                        students.map(s => (
-                            <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
-                                <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
-                                <Input type="number" placeholder={`0–${effectiveTestMax(showBulkTestScores)}`} value={testScores[s.id] || ""} onChange={e => setTestScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center", flexShrink: 0 }} />
-                            </div>
-                        ))
-                    )}
+                    ) : students.map(s => (
+                        <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
+                            <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
+                            <Input type="number" placeholder={`0–${effectiveTestMax(showBulkTestScores)}`} value={testScores[s.id] || ""} onChange={e => setTestScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center", flexShrink: 0 }} />
+                        </div>
+                    ))}
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
                     <Btn variant="ghost" onClick={() => setShowBulkTestScores(null)}>Cancel</Btn>
@@ -4465,6 +4437,8 @@ const TimetableGrid = ({ timetable }) => {
         return map;
     })();
 
+    // Only merges CONTIGUOUS runs of the same label — non-adjacent same-subject
+    // slots (e.g. Math at 8am and 2pm) are intentionally kept separate.
     const buildMergedCells = (daySlots) => {
         if (!daySlots || daySlots.length === 0) return [];
         const cells = []; let i = 0;
@@ -4585,6 +4559,7 @@ const TimetableGrid = ({ timetable }) => {
     );
 };
 
+
 // ─────────────────────────────────────────────
 // TIMETABLES PAGE
 // ─────────────────────────────────────────────
@@ -4603,23 +4578,47 @@ function TimetablesPage() {
     const [isUpdating, setIsUpdating] = useState(false);
     const [slots, setSlots] = useState([{ dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: 1 }]);
     const [loadingClassSessions, setLoadingClassSessions] = useState(false);
+    // FIX: conflicts state
+    const [conflicts, setConflicts] = useState([]);
+    const [checkingConflicts, setCheckingConflicts] = useState(false);
+    const [showConflicts, setShowConflicts] = useState(false);
+    const [downloadingPdf, setDownloadingPdf] = useState(false);
     const toast = useToast();
     const { user } = useAuth();
     const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
-    const [downloadingPdf, setDownloadingPdf] = useState(false);
     const SLOT_TYPES = ["SUBJECT", "ACTIVITY"];
 
-    const toMinutes = (t) => { if (!t) return null; const [h, m] = t.split(":").map(Number); return h * 60 + m; };
+    const toMinutes = (t) => {
+        if (!t) return null;
+        const [h, m] = t.split(":").map(Number);
+        return h * 60 + m;
+    };
+
+    // FIX: check ALL prior same-day slots, not just the first one found.
     const getSlotError = (slot, index, currentSlots) => {
-        const start = toMinutes(slot.startTime); const end = toMinutes(slot.endTime);
+        const start = toMinutes(slot.startTime);
+        const end = toMinutes(slot.endTime);
         if (start !== null && end !== null && end <= start) return "End time must be after start time.";
         if (start !== null && index > 0) {
-            for (let j = index - 1; j >= 0; j--) {
-                if (currentSlots[j].dayOfWeek === slot.dayOfWeek) { const prevEnd = toMinutes(currentSlots[j].endTime); if (prevEnd !== null && start < prevEnd) return `Must start at or after previous slot ends (${currentSlots[j].endTime}).`; break; }
+            // Collect all prior slots on the same day and find the latest end time
+            let latestEnd = null;
+            let latestEndTime = null;
+            for (let j = 0; j < index; j++) {
+                if (currentSlots[j].dayOfWeek === slot.dayOfWeek) {
+                    const prevEnd = toMinutes(currentSlots[j].endTime);
+                    if (prevEnd !== null && (latestEnd === null || prevEnd > latestEnd)) {
+                        latestEnd = prevEnd;
+                        latestEndTime = currentSlots[j].endTime;
+                    }
+                }
+            }
+            if (latestEnd !== null && start < latestEnd) {
+                return `Must start at or after previous slot ends (${latestEndTime}).`;
             }
         }
         return null;
     };
+
     const hasSlotErrors = slots.some((slot, i) => getSlotError(slot, i, slots) !== null);
 
     const slotsFromTimetable = (timetable) => {
@@ -4637,6 +4636,7 @@ function TimetablesPage() {
 
     const handleSelectSession = async (sessionId) => {
         setSelectedSession(sessionId); setSelectedCS(""); setActiveTimetable(null); setHistory([]);
+        setConflicts([]); setShowConflicts(false);
         if (!sessionId) return;
         setLoadingClassSessions(true);
         const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
@@ -4646,10 +4646,15 @@ function TimetablesPage() {
 
     const handleSelectCS = async (csId) => {
         setSelectedCS(csId); setActiveTimetable(null); setHistory([]);
+        setConflicts([]); setShowConflicts(false);
         if (!csId) return;
         setLoadingActive(true);
         try {
-            const [active, hist, subj] = await Promise.all([api.getActiveTimetable(csId).catch(() => null), api.getTimetableHistory(csId).catch(() => ({ data: [] })), api.getClassSubjects(csId).catch(() => ({ data: [] }))]);
+            const [active, hist, subj] = await Promise.all([
+                api.getActiveTimetable(csId).catch(() => null),
+                api.getTimetableHistory(csId).catch(() => ({ data: [] })),
+                api.getClassSubjects(csId).catch(() => ({ data: [] })),
+            ]);
             setActiveTimetable(active?.data || null); setHistory(hist.data || []); setClassSubjects(subj.data || []);
         } catch (e) { toast.error(e.message); }
         setLoadingActive(false);
@@ -4680,6 +4685,21 @@ function TimetablesPage() {
         catch (e) { toast.error(e.message); }
     };
 
+    // FIX: new handler — GET /timetables/class-sessions/{id}/conflicts
+    const handleCheckConflicts = async () => {
+        if (!selectedCS) return;
+        setCheckingConflicts(true);
+        try {
+            const r = await api.getTimetableConflicts(selectedCS);
+            const found = r.data || [];
+            setConflicts(found);
+            setShowConflicts(true);
+            if (found.length === 0) toast.success("No teacher conflicts detected.");
+            else toast.warn(`${found.length} conflict${found.length !== 1 ? "s" : ""} found.`);
+        } catch (e) { toast.error(e.message || "Failed to check conflicts"); }
+        setCheckingConflicts(false);
+    };
+
     const addSlot = () => setSlots(prev => [...prev, { dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: prev.length + 1 }]);
     const removeSlot = (i) => setSlots(prev => prev.filter((_, idx) => idx !== i));
     const updateSlot = (i, field, value) => setSlots(prev => prev.map((s, idx) => idx === i ? { ...s, [field]: value } : s));
@@ -4693,11 +4713,8 @@ function TimetablesPage() {
                         <option value="">Select session</option>
                         {sessions.map(s => <option key={s.id} value={s.id}>{s.sessionName}</option>)}
                     </Select>
-                    {loadingClassSessions ? (
-                        <SelectLoader label="Class" />
-                    ) : (
-                        <Select label="Class" value={selectedCS}
-                            onChange={e => handleSelectCS(e.target.value)} disabled={!selectedSession}>
+                    {loadingClassSessions ? <SelectLoader label="Class" /> : (
+                        <Select label="Class" value={selectedCS} onChange={e => handleSelectCS(e.target.value)} disabled={!selectedSession}>
                             <option value="">Select class</option>
                             {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}</option>)}
                         </Select>
@@ -4710,17 +4727,54 @@ function TimetablesPage() {
                     {loadingActive ? <div className="skeleton" style={{ height: 100, borderRadius: "var(--radius-lg)" }} /> : (
                         <>
                             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginBottom: 14, flexWrap: "wrap" }}>
-                                {activeTimetable && <Btn size="sm" variant="ghost" icon={downloadingPdf ? undefined : "⬇"}
-                                    loading={downloadingPdf}
-                                    onClick={async () => {
-                                        setDownloadingPdf(true);
-                                        await exportTimetablePDF({ timetable: activeTimetable, schoolName: user?.schoolName });
-                                        setDownloadingPdf(false);
-                                    }}>
-                                    {downloadingPdf ? "Preparing…" : "Download PDF"}
-                                </Btn>}
-                                <Btn size="sm" onClick={handleOpenModal} icon={activeTimetable ? "✏" : "+"}>{activeTimetable ? "Update Timetable" : "Publish New"}</Btn>
+                                {/* FIX: Check Conflicts button — was missing entirely */}
+                                {activeTimetable && (
+                                    <Btn size="sm" variant="ghost" icon="⚠" loading={checkingConflicts} onClick={handleCheckConflicts}>
+                                        Check Conflicts
+                                    </Btn>
+                                )}
+                                {activeTimetable && (
+                                    <Btn size="sm" variant="ghost" icon={downloadingPdf ? undefined : "⬇"} loading={downloadingPdf}
+                                        onClick={async () => { setDownloadingPdf(true); await exportTimetablePDF({ timetable: activeTimetable, schoolName: user?.schoolName }); setDownloadingPdf(false); }}>
+                                        {downloadingPdf ? "Preparing…" : "Download PDF"}
+                                    </Btn>
+                                )}
+                                <Btn size="sm" onClick={handleOpenModal} icon={activeTimetable ? "✏" : "+"}>
+                                    {activeTimetable ? "Update Timetable" : "Publish New"}
+                                </Btn>
                             </div>
+
+                            {/* FIX: conflicts results panel */}
+                            {showConflicts && (
+                                <Card className="fade-up" style={{ marginBottom: 16, border: conflicts.length > 0 ? "1px solid rgba(244,63,94,0.35)" : "1px solid rgba(52,211,153,0.35)", background: conflicts.length > 0 ? "var(--danger-dim)" : "var(--accent-2-dim)" }}>
+                                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: conflicts.length > 0 ? 12 : 0 }}>
+                                        <div style={{ fontSize: 13, fontWeight: 600, color: conflicts.length > 0 ? "var(--danger)" : "var(--accent-2)" }}>
+                                            {conflicts.length === 0 ? "✓ No teacher conflicts detected" : `⚠ ${conflicts.length} teacher conflict${conflicts.length !== 1 ? "s" : ""} detected`}
+                                        </div>
+                                        <Btn size="sm" variant="ghost" onClick={() => setShowConflicts(false)}>×</Btn>
+                                    </div>
+                                    {conflicts.length > 0 && (
+                                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                            {conflicts.map((c, i) => (
+                                                <div key={i} style={{ padding: "10px 12px", background: "var(--bg-1)", borderRadius: "var(--radius)", fontSize: 12, border: "1px solid rgba(244,63,94,0.2)" }}>
+                                                    <div style={{ fontWeight: 600, color: "var(--danger)", marginBottom: 4 }}>{c.teacherName}</div>
+                                                    <div style={{ color: "var(--text-2)", lineHeight: 1.6 }}>
+                                                        <span style={{ color: "var(--text)" }}>{c.subjectBeingPublished}</span>
+                                                        {" conflicts with "}
+                                                        <span style={{ color: "var(--text)" }}>{c.subjectAlreadyScheduled}</span>
+                                                        {" in "}
+                                                        <span style={{ color: "var(--text)" }}>{c.conflictingClassName}</span>
+                                                        {" on "}
+                                                        <span style={{ color: "var(--text)" }}>{c.dayOfWeek}</span>
+                                                        {` (${fmtTime(c.conflictingStart)}–${fmtTime(c.conflictingEnd)})`}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </Card>
+                            )}
+
                             {activeTimetable ? (
                                 <Card style={{ padding: 18 }}>
                                     <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
@@ -4803,7 +4857,9 @@ function TimetablesPage() {
                 </div>
                 <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20, flexWrap: "wrap" }}>
                     <Btn variant="ghost" onClick={() => setShowPublish(false)}>Cancel</Btn>
-                    <Btn loading={publishing} onClick={handlePublish} disabled={hasSlotErrors}>{isUpdating ? "Update Timetable" : "Publish Timetable"}</Btn>
+                    <Btn loading={publishing} onClick={handlePublish} disabled={hasSlotErrors}>
+                        {isUpdating ? "Update Timetable" : "Publish Timetable"}
+                    </Btn>
                 </div>
             </Modal>
         </div>
