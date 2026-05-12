@@ -987,122 +987,70 @@ async function exportTimetablePDF({ timetable, schoolName }) {
     const subtitle = `${timetable.className} — ${timetable.sessionName} | Version ${timetable.version} | Generated: ${new Date().toLocaleDateString()}`;
     const startY = pdfHeader(doc, { schoolName, title: "Weekly Timetable", subtitle, pageWidth });
 
-    // ── Step 1: collect all times and build a unified 30-min interval grid ──
-    const INTERVAL = 30; // minutes
+    const timeFrames = getTimeFrames(timetable);
 
-    // Convert "HH:MM" string → total minutes since midnight
-    const toMins = (t) => {
-        const [h, m] = t.split(":").map(Number);
-        return h * 60 + m;
-    };
-
-    // Convert total minutes → "H:MM AM/PM"
-    const minsToLabel = (mins) => {
-        const h24 = Math.floor(mins / 60);
-        const m = mins % 60;
-        const h12 = h24 % 12 || 12;
-        const ampm = h24 < 12 ? "AM" : "PM";
-        return `${h12}:${String(m).padStart(2, "0")} ${ampm}`;
-    };
-
-    // Find the earliest start and latest end across ALL days and slots
-    let minTime = Infinity;
-    let maxTime = -Infinity;
-    DAYS.forEach((day) => {
-        (timetable.schedule?.[day] || []).forEach((slot) => {
-            const s = toMins(slot.startTime);
-            const e = toMins(slot.endTime);
-            if (s < minTime) minTime = s;
-            if (e > maxTime) maxTime = e;
-        });
-    });
-
-    if (minTime === Infinity) {
-        // Nothing to render — bail gracefully
+    if (timeFrames.length === 0) {
         doc.text("No schedule data found.", 14, startY + 10);
         doc.save(`Timetable_${timetable.className}.pdf`);
         return;
     }
 
-    // Round minTime down and maxTime up to nearest interval boundary
-    minTime = Math.floor(minTime / INTERVAL) * INTERVAL;
-    maxTime = Math.ceil(maxTime / INTERVAL) * INTERVAL;
-
-    // Build the ordered array of interval start-points: [480, 510, 540, ...]
-    const intervals = [];
-    for (let t = minTime; t < maxTime; t += INTERVAL) {
-        intervals.push(t);
-    }
-
-    // ── Step 2: build header row ─────────────────────────────────────────────
-    // jsPDF-autotable supports `colSpan` in both head and body cells via the
-    // `{ content, colSpan, styles }` cell object syntax.
-    const head = [
-        [
-            { content: "Day", styles: { halign: "center" } },
-            ...intervals.map((t) => ({
-                content: minsToLabel(t),
-                styles: { halign: "center", fontSize: 8 },
-            })),
-        ],
-    ];
-
-    // ── Step 3: build body rows with colspan ─────────────────────────────────
-    const body = DAYS.map((day) => {
-        const slots = timetable.schedule?.[day] || [];
-
-        // Map each slot by the interval index it starts at
-        // slotAt[i] = slot object if a slot starts at intervals[i], else null
-        const slotAt = new Array(intervals.length).fill(null);
-        const covered = new Set(); // interval indices occupied by a spanning slot
-
-        slots.forEach((slot) => {
-            const sMin = toMins(slot.startTime);
-            const eMin = toMins(slot.endTime);
-            const startIdx = intervals.indexOf(sMin);
-            if (startIdx === -1) return; // slot start doesn't align to grid — skip
-            const spanCount = Math.round((eMin - sMin) / INTERVAL);
-            slotAt[startIdx] = { slot, spanCount };
-            for (let k = startIdx; k < startIdx + spanCount; k++) covered.add(k);
+    // Build lookup: day → startTime → slot
+    const slotLookup = {};
+    DAYS.forEach(day => {
+        slotLookup[day] = {};
+        (timetable.schedule?.[day] || []).forEach(slot => {
+            slotLookup[day][slot.startTime] = slot;
         });
+    });
 
-        // Build the cell array for this row
-        // Cells that are "covered" by a preceding colspan are simply omitted
-        // (autotable skips the correct number of columns automatically)
-        const cells = [{ content: day.slice(0, 3), styles: { fontStyle: "bold", halign: "left" } }];
+    // "HH:MM" → "H:MM AM/PM"
+    const fmtAmPm = (t) => {
+        if (!t) return "";
+        const [h, m] = t.split(":").map(Number);
+        const h12 = h % 12 || 12;
+        return `${h12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+    };
 
-        for (let i = 0; i < intervals.length;) {
-            if (slotAt[i]) {
-                const { slot, spanCount } = slotAt[i];
-                const label = slot.subjectName || slot.activityLabel || slot.slotType || "";
-                cells.push({
-                    content: label,
-                    colSpan: spanCount,
-                    styles: {
-                        halign: "center",
-                        fillColor: slot.slotType === "BREAK" || slot.activityLabel?.toLowerCase().includes("break")
-                            ? [225, 245, 238]   // soft green for breaks
-                            : slot.slotType === "DEVOTION" || slot.activityLabel?.toLowerCase().includes("devotion")
-                                ? [238, 237, 254]   // soft purple for devotion
-                                : [255, 255, 255],  // white for normal subjects
-                        textColor: [15, 15, 15],
-                    },
-                });
-                i += spanCount;
-            } else if (covered.has(i)) {
-                // This index is already covered by a previous cell's colspan — skip
-                i++;
-            } else {
-                // Genuinely empty interval
-                cells.push({ content: "", styles: { fillColor: [255, 255, 255] } });
-                i++;
+    // Header row
+    const head = [[
+        { content: "Day", styles: { halign: "left", fontStyle: "bold" } },
+        ...timeFrames.map(tf => ({
+            content: `${fmtAmPm(tf.startTime)} – ${fmtAmPm(tf.endTime)}`,
+            styles: { halign: "center", fontSize: 7 },
+        })),
+    ]];
+
+    // Body: one row per day, one cell per time frame
+    const body = DAYS.map(day => {
+        const cells = [
+            { content: day.slice(0, 3), styles: { fontStyle: "bold", halign: "left" } },
+        ];
+
+        timeFrames.forEach(tf => {
+            const slot = slotLookup[day]?.[tf.startTime];
+            const label = slot
+                ? (slot.subjectName || slot.activityLabel || slot.slotType || "")
+                : "";
+
+            // Color by type
+            let fillColor = [255, 255, 255]; // white default
+            if (slot) {
+                const lc = (slot.activityLabel || slot.slotType || "").toLowerCase();
+                if (lc.includes("break")) fillColor = [225, 245, 238]; // soft green
+                else if (lc.includes("devotion") || lc.includes("assembly")) fillColor = [238, 237, 254]; // soft purple
+                else if (slot.subjectName) fillColor = [245, 248, 255]; // soft blue for subjects
             }
-        }
+
+            cells.push({
+                content: label,
+                styles: { halign: "center", fillColor, textColor: [15, 15, 15] },
+            });
+        });
 
         return cells;
     });
 
-    // ── Step 4: render ───────────────────────────────────────────────────────
     doc.autoTable({
         head,
         body,
@@ -1111,7 +1059,6 @@ async function exportTimetablePDF({ timetable, schoolName }) {
             font: "times",
             fontSize: 9,
             cellPadding: 4,
-            halign: "center",
             valign: "middle",
             textColor: [15, 15, 15],
             lineColor: [120, 120, 120],
@@ -1134,17 +1081,15 @@ async function exportTimetablePDF({ timetable, schoolName }) {
                 halign: "left",
                 fillColor: [220, 228, 240],
                 textColor: [10, 10, 10],
-                cellWidth: 18, // fixed narrow width for the day label column
+                cellWidth: 18,
             },
         },
-        alternateRowStyles: { fillColor: [245, 247, 252] },
+        alternateRowStyles: { fillColor: [248, 249, 252] },
         bodyStyles: { fillColor: [255, 255, 255], textColor: [15, 15, 15] },
         margin: { left: 10, right: 10 },
     });
 
-    doc.save(
-        `Timetable_${timetable.className}_${timetable.sessionName}.pdf`.replace(/\s+/g, "_")
-    );
+    doc.save(`Timetable_${timetable.className}_${timetable.sessionName}.pdf`.replace(/\s+/g, "_"));
 }
 
 async function exportReportCardPDF({ reportCard, schoolName }) {
@@ -4452,6 +4397,21 @@ function ExaminationsPage() {
 // ─────────────────────────────────────────────
 // TIMETABLE GRID COMPONENT
 // ─────────────────────────────────────────────
+
+function getTimeFrames(timetable) {
+    const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
+    for (const day of DAYS) {
+        const slots = timetable.schedule?.[day] || [];
+        if (slots.length > 0) {
+            return slots
+                .slice()
+                .sort((a, b) => a.startTime.localeCompare(b.startTime))
+                .map(s => ({ startTime: s.startTime, endTime: s.endTime }));
+        }
+    }
+    return [];
+}
+
 const TimetableGrid = ({ timetable }) => {
     const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
     const SUBJECT_COLORS = [
@@ -4465,6 +4425,7 @@ const TimetableGrid = ({ timetable }) => {
         { bg: "rgba(34,211,238,0.13)", border: "rgba(34,211,238,0.35)", text: "#22d3ee" },
     ];
 
+    // Stable color per unique subject/activity label
     const subjectColorMap = (() => {
         const map = {}; let idx = 0;
         DAYS.forEach(day => {
@@ -4476,118 +4437,131 @@ const TimetableGrid = ({ timetable }) => {
         return map;
     })();
 
-    // Only merges CONTIGUOUS runs of the same label — non-adjacent same-subject
-    // slots (e.g. Math at 8am and 2pm) are intentionally kept separate.
-    const buildMergedCells = (daySlots) => {
-        if (!daySlots || daySlots.length === 0) return [];
-        const cells = []; let i = 0;
-        while (i < daySlots.length) {
-            const current = daySlots[i];
-            const label = current.subjectName || current.activityLabel || current.slotType;
-            let colspan = 1;
-            while (i + colspan < daySlots.length && (daySlots[i + colspan].subjectName || daySlots[i + colspan].activityLabel || daySlots[i + colspan].slotType) === label) colspan++;
-            cells.push({ slot: current, colspan, label, colorIdx: subjectColorMap[label] ?? 0, startTime: current.startTime, endTime: daySlots[i + colspan - 1].endTime });
-            i += colspan;
-        }
-        return cells;
-    };
+    // Time frames from the first day with data
+    const timeFrames = getTimeFrames(timetable);
+    if (timeFrames.length === 0) return null;
 
-    const allSlotTimes = (() => {
-        const seen = new Set(); const list = [];
-        DAYS.forEach(day => {
-            (timetable.schedule?.[day] || []).forEach(slot => {
-                const key = `${slot.startTime}–${slot.endTime}`;
-                if (!seen.has(key)) { seen.add(key); list.push({ startTime: slot.startTime, endTime: slot.endTime }); }
-            });
+    // Build lookup: day → startTime → slot object
+    const slotLookup = {};
+    DAYS.forEach(day => {
+        slotLookup[day] = {};
+        (timetable.schedule?.[day] || []).forEach(slot => {
+            slotLookup[day][slot.startTime] = slot;
         });
-        list.sort((a, b) => a.startTime.localeCompare(b.startTime));
-        return list;
-    })();
+    });
 
-    if (allSlotTimes.length === 0) return null;
-
-    const headerCellStyle = { padding: "7px 8px", fontSize: 10, fontWeight: 600, color: "var(--text-3)", background: "var(--bg-2)", borderBottom: "1px solid var(--border)", borderRight: "1px solid var(--border)", textAlign: "center", whiteSpace: "nowrap" };
-    const dayLabelStyle = { width: 48, minWidth: 48, padding: "10px 8px", fontSize: 10, fontWeight: 700, letterSpacing: "0.06em", color: "var(--text-2)", background: "var(--bg-2)", borderRight: "1px solid var(--border)", verticalAlign: "middle", whiteSpace: "nowrap" };
+    const border = "1px solid var(--border)";
 
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div className="timetable-scroll" style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", borderRadius: "var(--radius)", border: "1px solid var(--border-strong)", background: "var(--bg-2)" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed", minWidth: 480 }}>
+            <div className="timetable-scroll" style={{
+                overflowX: "auto", WebkitOverflowScrolling: "touch",
+                borderRadius: "var(--radius)", border: "1px solid var(--border-strong)",
+            }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 480 }}>
                     <colgroup>
-                        <col style={{ width: 48 }} />
-                        {allSlotTimes.map((_, i) => <col key={i} />)}
+                        <col style={{ width: 56 }} />
+                        {timeFrames.map((_, i) => <col key={i} />)}
                     </colgroup>
+
+                    {/* Header: corner cell + one th per time frame */}
                     <thead>
                         <tr>
-                            <th style={{ ...headerCellStyle, textAlign: "left" }}>DAY</th>
-                            {allSlotTimes.map((t, i) => (
-                                <th key={i} style={headerCellStyle}>
-                                    <div style={{ fontSize: 10, fontWeight: 700, color: "var(--text-2)" }}>{fmtTime(t.startTime)}</div>
-                                    <div style={{ fontSize: 9, color: "var(--text-3)", marginTop: 1 }}>→{fmtTime(t.endTime)}</div>
+                            <th style={{
+                                padding: "8px 10px", fontSize: 10, fontWeight: 700,
+                                color: "var(--text-3)", background: "var(--bg-2)",
+                                borderBottom: border, borderRight: border,
+                                textAlign: "left", whiteSpace: "nowrap", letterSpacing: "0.06em",
+                            }}>DAY</th>
+                            {timeFrames.map((tf, i) => (
+                                <th key={i} style={{
+                                    padding: "8px 6px", fontSize: 10, fontWeight: 600,
+                                    color: "var(--text-2)", background: "var(--bg-2)",
+                                    borderBottom: border,
+                                    borderRight: i < timeFrames.length - 1 ? border : "none",
+                                    textAlign: "center", whiteSpace: "nowrap",
+                                }}>
+                                    <div style={{ fontWeight: 700 }}>{fmtTime(tf.startTime)}</div>
+                                    <div style={{ fontSize: 9, color: "var(--text-3)", marginTop: 2 }}>
+                                        – {fmtTime(tf.endTime)}
+                                    </div>
                                 </th>
                             ))}
                         </tr>
                     </thead>
+
+                    {/* Body: one row per day */}
                     <tbody>
-                        {DAYS.map(day => {
-                            const daySlots = timetable.schedule?.[day] || [];
-                            const slotByKey = {};
-                            daySlots.forEach(s => { slotByKey[`${s.startTime}–${s.endTime}`] = s; });
-                            const mergedCells = buildMergedCells(daySlots);
+                        {DAYS.map((day, di) => (
+                            <tr key={day}>
+                                {/* Day label */}
+                                <td style={{
+                                    padding: "10px 10px", fontSize: 10, fontWeight: 700,
+                                    letterSpacing: "0.06em", color: "var(--text-2)",
+                                    background: "var(--bg-2)", borderRight: border,
+                                    borderTop: di > 0 ? border : "none",
+                                    whiteSpace: "nowrap", verticalAlign: "middle",
+                                }}>
+                                    {day.slice(0, 3)}
+                                </td>
 
-                            if (daySlots.length === 0) {
-                                return (
-                                    <tr key={day} style={{ borderTop: "1px solid var(--border)" }}>
-                                        <td style={dayLabelStyle}>{day.slice(0, 3)}</td>
-                                        <td colSpan={allSlotTimes.length} style={{ padding: "12px", fontSize: 11, color: "var(--text-3)", fontStyle: "italic", textAlign: "center" }}>No slots</td>
-                                    </tr>
-                                );
-                            }
+                                {/* One cell per time frame */}
+                                {timeFrames.map((tf, ti) => {
+                                    const slot = slotLookup[day]?.[tf.startTime];
+                                    const label = slot
+                                        ? (slot.subjectName || slot.activityLabel || slot.slotType || "")
+                                        : null;
+                                    const colorIdx = label != null ? (subjectColorMap[label] ?? 0) : null;
+                                    const color = colorIdx != null ? SUBJECT_COLORS[colorIdx] : null;
 
-                            const consumed = new Set();
-                            const renderedCells = [];
-
-                            for (let ci = 0; ci < allSlotTimes.length; ci++) {
-                                if (consumed.has(ci)) continue;
-                                const colTime = allSlotTimes[ci];
-                                const slot = slotByKey[`${colTime.startTime}–${colTime.endTime}`];
-                                if (!slot) { renderedCells.push(<td key={ci} style={{ padding: "10px 6px", borderRight: "1px solid var(--border)", background: "var(--bg-1)", borderTop: "1px solid var(--border)" }} />); continue; }
-                                const mc = mergedCells.find(m => m.startTime === slot.startTime && !consumed.has(ci));
-                                if (!mc) { renderedCells.push(<td key={ci} style={{ padding: "10px 6px", borderRight: "1px solid var(--border)" }} />); continue; }
-                                let globalSpan = 0;
-                                for (let k = ci; k < allSlotTimes.length; k++) {
-                                    const kt = allSlotTimes[k];
-                                    const inMerge = daySlots.some(s => s.startTime === kt.startTime && (s.subjectName || s.activityLabel || s.slotType) === mc.label && s.startTime >= mc.startTime && s.endTime <= mc.endTime);
-                                    if (!inMerge) break;
-                                    consumed.add(k); globalSpan++;
-                                }
-                                if (globalSpan === 0) globalSpan = 1;
-                                const color = SUBJECT_COLORS[mc.colorIdx];
-                                renderedCells.push(
-                                    <td key={ci} colSpan={globalSpan} style={{ padding: 0, borderRight: "1px solid var(--border)", borderTop: "1px solid var(--border)", background: color.bg }}>
-                                        <div style={{ display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "8px 6px", minHeight: 50, borderLeft: `3px solid ${color.border}`, height: "100%", gap: 2 }}>
-                                            <div style={{ fontSize: globalSpan > 1 ? 12 : 10, fontWeight: 700, color: color.text, textAlign: "center", lineHeight: 1.2, fontFamily: "var(--font-head)" }}>{mc.label}</div>
-                                            {globalSpan > 1 && <div style={{ fontSize: 9, color: "var(--text-3)" }}>{fmtTime(mc.startTime)}–{fmtTime(mc.endTime)}</div>}
-                                        </div>
-                                    </td>
-                                );
-                            }
-
-                            return (
-                                <tr key={day} style={{ borderTop: "1px solid var(--border)" }}>
-                                    <td style={dayLabelStyle}>{day.slice(0, 3)}</td>
-                                    {renderedCells}
-                                </tr>
-                            );
-                        })}
+                                    return (
+                                        <td key={ti} style={{
+                                            padding: 0,
+                                            borderRight: ti < timeFrames.length - 1 ? border : "none",
+                                            borderTop: di > 0 ? border : "none",
+                                            background: color ? color.bg : "var(--bg-1)",
+                                            minWidth: 80,
+                                        }}>
+                                            {label != null ? (
+                                                <div style={{
+                                                    display: "flex", alignItems: "center",
+                                                    justifyContent: "center", minHeight: 52,
+                                                    padding: "8px 6px",
+                                                    borderLeft: `3px solid ${color.border}`,
+                                                    height: "100%",
+                                                }}>
+                                                    <div style={{
+                                                        fontSize: 11, fontWeight: 700,
+                                                        color: color.text, textAlign: "center",
+                                                        lineHeight: 1.3, fontFamily: "var(--font-head)",
+                                                        wordBreak: "break-word",
+                                                    }}>
+                                                        {label}
+                                                    </div>
+                                                </div>
+                                            ) : (
+                                                <div style={{ minHeight: 52 }} />
+                                            )}
+                                        </td>
+                                    );
+                                })}
+                            </tr>
+                        ))}
                     </tbody>
                 </table>
             </div>
+
+            {/* Legend */}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
                 {Object.entries(subjectColorMap).map(([label, colorIdx]) => {
                     const color = SUBJECT_COLORS[colorIdx];
                     return (
-                        <div key={label} style={{ display: "flex", alignItems: "center", gap: 5, padding: "3px 10px", background: color.bg, border: `1px solid ${color.border}`, borderRadius: 99, fontSize: 11, fontWeight: 600, color: color.text }}>
+                        <div key={label} style={{
+                            display: "flex", alignItems: "center", gap: 5,
+                            padding: "3px 10px", background: color.bg,
+                            border: `1px solid ${color.border}`,
+                            borderRadius: 99, fontSize: 11, fontWeight: 600, color: color.text,
+                        }}>
                             <div style={{ width: 5, height: 5, borderRadius: "50%", background: color.text, flexShrink: 0 }} />
                             {label}
                         </div>
@@ -4598,6 +4572,355 @@ const TimetableGrid = ({ timetable }) => {
     );
 };
 
+const TIMETABLE_DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
+
+// Converts a saved timetable back into the grid editor's state shape
+function buildGridFromTimetable(timetable) {
+    const frames = getTimeFrames(timetable);
+    const grid = {};
+    TIMETABLE_DAYS.forEach(day => {
+        grid[day] = frames.map(tf => {
+            const slot = (timetable.schedule?.[day] || []).find(s => s.startTime === tf.startTime);
+            return slot
+                ? {
+                    slotType: slot.slotType || "SUBJECT",
+                    classSubjectId: slot.classSubjectId ? String(slot.classSubjectId) : "",
+                    activityLabel: slot.activityLabel || "",
+                }
+                : { slotType: "SUBJECT", classSubjectId: "", activityLabel: "" };
+        });
+    });
+    return { frames, grid };
+}
+
+// Converts the grid editor's state back to the flat slots[] the API expects
+function buildSlotsPayload(timeFrames, slotGrid) {
+    const slots = [];
+    TIMETABLE_DAYS.forEach(day => {
+        (slotGrid[day] || []).forEach((cell, fi) => {
+            const tf = timeFrames[fi];
+            if (!tf?.startTime || !tf?.endTime) return; // skip incomplete frames
+            slots.push({
+                dayOfWeek: day,
+                startTime: tf.startTime,
+                endTime: tf.endTime,
+                slotType: cell.slotType || "SUBJECT",
+                classSubjectId: cell.classSubjectId ? parseInt(cell.classSubjectId, 10) : undefined,
+                activityLabel: cell.activityLabel || undefined,
+                sortOrder: slots.length + 1,
+            });
+        });
+    });
+    return slots;
+}
+
+// Immutably update one cell in slotGrid
+function updateGridCell(prev, day, fi, field, value) {
+    return {
+        ...prev,
+        [day]: (prev[day] || []).map((cell, i) =>
+            i === fi ? { ...cell, [field]: value } : cell
+        ),
+    };
+}
+
+// Add a new time frame column to both timeFrames and slotGrid
+function addTimeFrameToGrid(timeFrames, slotGrid) {
+    const newFrames = [...timeFrames, { startTime: "", endTime: "" }];
+    const newGrid = { ...slotGrid };
+    TIMETABLE_DAYS.forEach(day => {
+        newGrid[day] = [...(slotGrid[day] || []), { slotType: "SUBJECT", classSubjectId: "", activityLabel: "" }];
+    });
+    return { newFrames, newGrid };
+}
+
+// Remove a time frame column (by index) from both timeFrames and slotGrid
+function removeTimeFrameFromGrid(fi, timeFrames, slotGrid) {
+    const newFrames = timeFrames.filter((_, i) => i !== fi);
+    const newGrid = { ...slotGrid };
+    TIMETABLE_DAYS.forEach(day => {
+        newGrid[day] = (slotGrid[day] || []).filter((_, i) => i !== fi);
+    });
+    return { newFrames, newGrid };
+}
+
+// Empty initial grid state
+function emptyGrid() {
+    const grid = {};
+    TIMETABLE_DAYS.forEach(d => {
+        grid[d] = [{ slotType: "SUBJECT", classSubjectId: "", activityLabel: "" }];
+    });
+    return grid;
+}
+
+function TimetablePublishModal({
+    open, onClose, isUpdating, publishNotes, setPublishNotes,
+    publishing, onPublish, timeFrames, setTimeFrames,
+    slotGrid, setSlotGrid, classSubjects,
+}) {
+    // Validate time frames
+    const timeFrameErrors = timeFrames.map((tf, i) => {
+        if (!tf.startTime || !tf.endTime) return null; // incomplete — shown as empty, not error
+        if (tf.endTime <= tf.startTime) return "End must be after start";
+        if (i > 0) {
+            const prev = timeFrames[i - 1];
+            if (prev.endTime && tf.startTime < prev.endTime)
+                return `Must start at or after ${prev.endTime}`;
+        }
+        return null;
+    });
+    const hasErrors = timeFrameErrors.some(Boolean);
+    const hasCompleteFrames = timeFrames.some(tf => tf.startTime && tf.endTime) && !hasErrors;
+
+    const handleAddFrame = () => {
+        const { newFrames, newGrid } = addTimeFrameToGrid(timeFrames, slotGrid);
+        setTimeFrames(newFrames);
+        setSlotGrid(newGrid);
+    };
+
+    const handleRemoveFrame = (fi) => {
+        const { newFrames, newGrid } = removeTimeFrameFromGrid(fi, timeFrames, slotGrid);
+        setTimeFrames(newFrames);
+        setSlotGrid(newGrid);
+    };
+
+    const handleUpdateFrame = (fi, field, value) => {
+        setTimeFrames(prev => prev.map((tf, i) => i === fi ? { ...tf, [field]: value } : tf));
+    };
+
+    const handleUpdateCell = (day, fi, field, value) => {
+        setSlotGrid(prev => updateGridCell(prev, day, fi, field, value));
+    };
+
+    const timeInputStyle = (hasErr) => ({
+        height: 36, width: "100%", background: "var(--bg-1)",
+        border: `1px solid ${hasErr ? "var(--danger)" : "var(--border)"}`,
+        borderRadius: "var(--radius)", color: "var(--text)",
+        padding: "0 10px", fontSize: 13,
+        fontFamily: "var(--font-body)", outline: "none",
+    });
+
+    return (
+        <Modal open={open} onClose={onClose}
+            title={isUpdating ? "Update Timetable" : "Publish Timetable"} width={780}>
+
+            {/* Notes */}
+            <div style={{ marginBottom: 20 }}>
+                <Input label="Notes (optional)" value={publishNotes}
+                    onChange={e => setPublishNotes(e.target.value)}
+                    placeholder="e.g. Updated for third term" />
+            </div>
+
+            {/* ── Step 1: time frames ── */}
+            <div style={{ marginBottom: 20 }}>
+                <div style={{
+                    fontSize: 11, fontWeight: 700, color: "var(--text-3)",
+                    letterSpacing: "0.07em", marginBottom: 10,
+                }}>
+                    STEP 1 — DEFINE TIME SLOTS (shared across all days)
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                    {timeFrames.map((tf, fi) => (
+                        <div key={fi} style={{
+                            display: "grid",
+                            gridTemplateColumns: "1fr 1fr auto",
+                            gap: 10, alignItems: "end",
+                            padding: "10px 12px", background: "var(--bg-2)",
+                            borderRadius: "var(--radius)",
+                            border: `1px solid ${timeFrameErrors[fi] ? "rgba(244,63,94,0.45)" : "var(--border)"}`,
+                        }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>
+                                    Start time
+                                </label>
+                                <input type="time" value={tf.startTime}
+                                    onChange={e => handleUpdateFrame(fi, "startTime", e.target.value)}
+                                    style={timeInputStyle(!!timeFrameErrors[fi])} />
+                            </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>
+                                    End time
+                                </label>
+                                <input type="time" value={tf.endTime}
+                                    onChange={e => handleUpdateFrame(fi, "endTime", e.target.value)}
+                                    style={timeInputStyle(!!timeFrameErrors[fi])} />
+                            </div>
+                            <div style={{ display: "flex", alignItems: "flex-end" }}>
+                                <Btn size="sm" variant="danger"
+                                    onClick={() => handleRemoveFrame(fi)}
+                                    disabled={timeFrames.length === 1}>✕</Btn>
+                            </div>
+                            {timeFrameErrors[fi] && (
+                                <div style={{
+                                    gridColumn: "1 / -1", fontSize: 11,
+                                    color: "var(--danger)", paddingTop: 2,
+                                }}>
+                                    ⚠ {timeFrameErrors[fi]}
+                                </div>
+                            )}
+                        </div>
+                    ))}
+                </div>
+                <div style={{ marginTop: 8 }}>
+                    <Btn variant="ghost" size="sm" onClick={handleAddFrame}>+ Add Time Slot</Btn>
+                </div>
+            </div>
+
+            {/* ── Step 2: subject/activity grid ── */}
+            {hasCompleteFrames && (
+                <div>
+                    <div style={{
+                        fontSize: 11, fontWeight: 700, color: "var(--text-3)",
+                        letterSpacing: "0.07em", marginBottom: 10,
+                    }}>
+                        STEP 2 — ASSIGN SUBJECTS / ACTIVITIES PER DAY
+                    </div>
+                    <div style={{
+                        overflowX: "auto", borderRadius: "var(--radius)",
+                        border: "1px solid var(--border)",
+                    }}>
+                        <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 400 }}>
+                            <thead>
+                                <tr style={{ background: "var(--bg-2)" }}>
+                                    <th style={{
+                                        padding: "8px 12px", fontSize: 10, fontWeight: 700,
+                                        color: "var(--text-3)", textAlign: "left",
+                                        borderBottom: "1px solid var(--border)",
+                                        borderRight: "1px solid var(--border)",
+                                        whiteSpace: "nowrap", letterSpacing: "0.06em",
+                                    }}>DAY</th>
+                                    {timeFrames.filter(tf => tf.startTime && tf.endTime).map((tf, fi) => (
+                                        <th key={fi} style={{
+                                            padding: "8px 8px", fontSize: 10, fontWeight: 600,
+                                            color: "var(--text-2)", textAlign: "center",
+                                            borderBottom: "1px solid var(--border)",
+                                            borderRight: fi < timeFrames.filter(t => t.startTime && t.endTime).length - 1
+                                                ? "1px solid var(--border)" : "none",
+                                            whiteSpace: "nowrap",
+                                        }}>
+                                            {fmtTime(tf.startTime)}
+                                            <br />
+                                            <span style={{ fontSize: 9, color: "var(--text-3)" }}>
+                                                – {fmtTime(tf.endTime)}
+                                            </span>
+                                        </th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {TIMETABLE_DAYS.map((day, di) => {
+                                    // Only show complete frames in the grid
+                                    const completeFrames = timeFrames
+                                        .map((tf, fi) => ({ tf, fi }))
+                                        .filter(({ tf }) => tf.startTime && tf.endTime);
+
+                                    return (
+                                        <tr key={day} style={{
+                                            borderTop: di > 0 ? "1px solid var(--border)" : "none",
+                                        }}>
+                                            <td style={{
+                                                padding: "8px 12px", fontSize: 11, fontWeight: 700,
+                                                color: "var(--text-2)", background: "var(--bg-2)",
+                                                borderRight: "1px solid var(--border)",
+                                                whiteSpace: "nowrap", verticalAlign: "middle",
+                                            }}>
+                                                {day.slice(0, 3)}
+                                            </td>
+                                            {completeFrames.map(({ fi }, ci) => {
+                                                const cell = (slotGrid[day] || [])[fi]
+                                                    || { slotType: "SUBJECT", classSubjectId: "", activityLabel: "" };
+                                                const isLast = ci === completeFrames.length - 1;
+
+                                                return (
+                                                    <td key={fi} style={{
+                                                        padding: "6px 6px", verticalAlign: "top",
+                                                        borderRight: !isLast ? "1px solid var(--border)" : "none",
+                                                        minWidth: 120,
+                                                    }}>
+                                                        {/* Compact type toggle */}
+                                                        <div style={{ display: "flex", gap: 3, marginBottom: 5 }}>
+                                                            {["SUBJECT", "ACTIVITY"].map(type => (
+                                                                <button key={type}
+                                                                    onClick={() => handleUpdateCell(day, fi, "slotType", type)}
+                                                                    style={{
+                                                                        flex: 1, padding: "2px 0",
+                                                                        fontSize: 9, fontWeight: 600,
+                                                                        borderRadius: 4, border: "none",
+                                                                        cursor: "pointer",
+                                                                        fontFamily: "var(--font-body)",
+                                                                        background: cell.slotType === type
+                                                                            ? "var(--accent)" : "var(--bg-3)",
+                                                                        color: cell.slotType === type
+                                                                            ? "#fff" : "var(--text-3)",
+                                                                        transition: "all .1s",
+                                                                    }}>
+                                                                    {type === "SUBJECT" ? "Subj" : "Act"}
+                                                                </button>
+                                                            ))}
+                                                        </div>
+
+                                                        {/* Subject dropdown or activity text input */}
+                                                        {cell.slotType === "SUBJECT" ? (
+                                                            <select value={cell.classSubjectId}
+                                                                onChange={e => handleUpdateCell(day, fi, "classSubjectId", e.target.value)}
+                                                                style={{
+                                                                    width: "100%", height: 30, fontSize: 11,
+                                                                    background: "var(--bg-1)",
+                                                                    border: "1px solid var(--border)",
+                                                                    borderRadius: 6, color: "var(--text)",
+                                                                    padding: "0 6px", cursor: "pointer",
+                                                                    fontFamily: "var(--font-body)", outline: "none",
+                                                                }}>
+                                                                <option value="">— free —</option>
+                                                                {classSubjects.map(s => (
+                                                                    <option key={s.id} value={s.id}>{s.subjectName}</option>
+                                                                ))}
+                                                            </select>
+                                                        ) : (
+                                                            <input type="text" value={cell.activityLabel}
+                                                                onChange={e => handleUpdateCell(day, fi, "activityLabel", e.target.value)}
+                                                                placeholder="e.g. Break"
+                                                                style={{
+                                                                    width: "100%", height: 30, fontSize: 11,
+                                                                    background: "var(--bg-1)",
+                                                                    border: "1px solid var(--border)",
+                                                                    borderRadius: 6, color: "var(--text)",
+                                                                    padding: "0 6px", outline: "none",
+                                                                    fontFamily: "var(--font-body)",
+                                                                }} />
+                                                        )}
+                                                    </td>
+                                                );
+                                            })}
+                                        </tr>
+                                    );
+                                })}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {hasErrors && (
+                <div style={{
+                    marginTop: 12, padding: "10px 14px",
+                    background: "var(--danger-dim)",
+                    border: "1px solid rgba(244,63,94,0.3)",
+                    borderRadius: "var(--radius)", fontSize: 12, color: "var(--danger)",
+                }}>
+                    ⚠ Fix the time slot errors above before assigning subjects.
+                </div>
+            )}
+
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 24, flexWrap: "wrap" }}>
+                <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
+                <Btn loading={publishing} onClick={onPublish} disabled={hasErrors}>
+                    {isUpdating ? "Update Timetable" : "Publish Timetable"}
+                </Btn>
+            </div>
+        </Modal>
+    );
+}
 
 // ─────────────────────────────────────────────
 // TIMETABLES PAGE
@@ -4622,10 +4945,12 @@ function TimetablesPage() {
     const [checkingConflicts, setCheckingConflicts] = useState(false);
     const [showConflicts, setShowConflicts] = useState(false);
     const [downloadingPdf, setDownloadingPdf] = useState(false);
+    const [timeFrames, setTimeFrames] = useState([{ startTime: "", endTime: "" }]);
+    const [slotGrid, setSlotGrid] = useState(emptyGrid());
     const toast = useToast();
     const { user } = useAuth();
     const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
-    const SLOT_TYPES = ["SUBJECT", "ACTIVITY"];
+//    const SLOT_TYPES = ["SUBJECT", "ACTIVITY"];
 
     const toMinutes = (t) => {
         if (!t) return null;
@@ -4634,42 +4959,42 @@ function TimetablesPage() {
     };
 
     // FIX: check ALL prior same-day slots, not just the first one found.
-    const getSlotError = (slot, index, currentSlots) => {
-        const start = toMinutes(slot.startTime);
-        const end = toMinutes(slot.endTime);
-        if (start !== null && end !== null && end <= start) return "End time must be after start time.";
-        if (start !== null && index > 0) {
-            // Collect all prior slots on the same day and find the latest end time
-            let latestEnd = null;
-            let latestEndTime = null;
-            for (let j = 0; j < index; j++) {
-                if (currentSlots[j].dayOfWeek === slot.dayOfWeek) {
-                    const prevEnd = toMinutes(currentSlots[j].endTime);
-                    if (prevEnd !== null && (latestEnd === null || prevEnd > latestEnd)) {
-                        latestEnd = prevEnd;
-                        latestEndTime = currentSlots[j].endTime;
-                    }
-                }
-            }
-            if (latestEnd !== null && start < latestEnd) {
-                return `Must start at or after previous slot ends (${latestEndTime}).`;
-            }
-        }
-        return null;
-    };
+    // const getSlotError = (slot, index, currentSlots) => {
+    //     const start = toMinutes(slot.startTime);
+    //     const end = toMinutes(slot.endTime);
+    //     if (start !== null && end !== null && end <= start) return "End time must be after start time.";
+    //     if (start !== null && index > 0) {
+    //         // Collect all prior slots on the same day and find the latest end time
+    //         let latestEnd = null;
+    //         let latestEndTime = null;
+    //         for (let j = 0; j < index; j++) {
+    //             if (currentSlots[j].dayOfWeek === slot.dayOfWeek) {
+    //                 const prevEnd = toMinutes(currentSlots[j].endTime);
+    //                 if (prevEnd !== null && (latestEnd === null || prevEnd > latestEnd)) {
+    //                     latestEnd = prevEnd;
+    //                     latestEndTime = currentSlots[j].endTime;
+    //                 }
+    //             }
+    //         }
+    //         if (latestEnd !== null && start < latestEnd) {
+    //             return `Must start at or after previous slot ends (${latestEndTime}).`;
+    //         }
+    //     }
+    //     return null;
+    // };
 
-    const hasSlotErrors = slots.some((slot, i) => getSlotError(slot, i, slots) !== null);
+    //const hasSlotErrors = slots.some((slot, i) => getSlotError(slot, i, slots) !== null);
 
-    const slotsFromTimetable = (timetable) => {
-        if (!timetable?.schedule) return [];
-        const flat = [];
-        DAYS.forEach(day => {
-            (timetable.schedule[day] || []).forEach(slot => {
-                flat.push({ dayOfWeek: day, startTime: slot.startTime || "", endTime: slot.endTime || "", slotType: slot.slotType || "SUBJECT", classSubjectId: slot.classSubjectId ? String(slot.classSubjectId) : "", activityLabel: slot.activityLabel || "", sortOrder: slot.sortOrder ?? flat.length + 1 });
-            });
-        });
-        return flat.length > 0 ? flat : [{ dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: 1 }];
-    };
+    // const slotsFromTimetable = (timetable) => {
+    //     if (!timetable?.schedule) return [];
+    //     const flat = [];
+    //     DAYS.forEach(day => {
+    //         (timetable.schedule[day] || []).forEach(slot => {
+    //             flat.push({ dayOfWeek: day, startTime: slot.startTime || "", endTime: slot.endTime || "", slotType: slot.slotType || "SUBJECT", classSubjectId: slot.classSubjectId ? String(slot.classSubjectId) : "", activityLabel: slot.activityLabel || "", sortOrder: slot.sortOrder ?? flat.length + 1 });
+    //         });
+    //     });
+    //     return flat.length > 0 ? flat : [{ dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: 1 }];
+    // };
 
     useEffect(() => { api.getSessions().then(r => setSessions(r.data || [])).catch(() => { }); }, []);
 
@@ -4700,15 +5025,28 @@ function TimetablesPage() {
     };
 
     const handleOpenModal = () => {
-        if (activeTimetable) { setIsUpdating(true); setPublishNotes(activeTimetable.notes || ""); setSlots(slotsFromTimetable(activeTimetable)); }
-        else { setIsUpdating(false); setPublishNotes(""); setSlots([{ dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: 1 }]); }
+        if (activeTimetable) {
+            setIsUpdating(true);
+            setPublishNotes(activeTimetable.notes || "");
+            const { frames, grid } = buildGridFromTimetable(activeTimetable);
+            setTimeFrames(frames.length > 0 ? frames : [{ startTime: "", endTime: "" }]);
+            setSlotGrid(grid);
+        } else {
+            setIsUpdating(false);
+            setPublishNotes("");
+            setTimeFrames([{ startTime: "", endTime: "" }]);
+            setSlotGrid(emptyGrid());
+        }
         setShowPublish(true);
     };
 
     const handlePublish = async () => {
-        const validSlots = slots.filter(s => s.dayOfWeek && s.startTime && s.endTime && s.slotType);
-        if (validSlots.length === 0) { toast.warn("Add at least one complete slot"); return; }
-        if (hasSlotErrors) { toast.warn("Fix all time conflicts before saving."); return; }
+        const payload = {
+            notes: publishNotes || undefined,
+            slots: buildSlotsPayload(timeFrames, slotGrid),
+        };
+        if (!payload.slots.length) { toast.warn("Add at least one complete slot"); return; }
+        //if (hasSlotErrors) { toast.warn("Fix all time conflicts before saving."); return; }
         setPublishing(true);
         try {
             const payload = { notes: publishNotes || undefined, slots: validSlots.map((s, i) => ({ dayOfWeek: s.dayOfWeek, startTime: s.startTime, endTime: s.endTime, slotType: s.slotType, classSubjectId: s.classSubjectId ? parseInt(s.classSubjectId, 10) : undefined, activityLabel: s.activityLabel || undefined, sortOrder: i + 1 })) };
@@ -4739,9 +5077,9 @@ function TimetablesPage() {
         setCheckingConflicts(false);
     };
 
-    const addSlot = () => setSlots(prev => [...prev, { dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: prev.length + 1 }]);
-    const removeSlot = (i) => setSlots(prev => prev.filter((_, idx) => idx !== i));
-    const updateSlot = (i, field, value) => setSlots(prev => prev.map((s, idx) => idx === i ? { ...s, [field]: value } : s));
+    // const addSlot = () => setSlots(prev => [...prev, { dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: prev.length + 1 }]);
+    // const removeSlot = (i) => setSlots(prev => prev.filter((_, idx) => idx !== i));
+    // const updateSlot = (i, field, value) => setSlots(prev => prev.map((s, idx) => idx === i ? { ...s, [field]: value } : s));
 
     return (
         <div className="fade-up">
@@ -4845,62 +5183,20 @@ function TimetablesPage() {
                 </div>
             )}
 
-            <Modal open={showPublish} onClose={() => setShowPublish(false)} title={isUpdating ? "Update Timetable" : "Publish Timetable"} width={700}>
-                <div style={{ marginBottom: 14 }}>
-                    <Input label="Notes (optional)" value={publishNotes} onChange={e => setPublishNotes(e.target.value)} placeholder="e.g. Updated for third term" />
-                </div>
-                <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-2)", marginBottom: 10 }}>SLOTS</div>
-                <div style={{ maxHeight: 400, overflowY: "auto", display: "flex", flexDirection: "column", gap: 8 }}>
-                    {slots.map((slot, i) => {
-                        const slotError = getSlotError(slot, i, slots);
-                        return (
-                            <div key={i} style={{ padding: "12px", background: "var(--bg-2)", borderRadius: "var(--radius)", border: `1px solid ${slotError ? "rgba(244,63,94,0.45)" : "transparent"}`, display: "flex", flexDirection: "column", gap: 8 }}>
-                                <div className="slot-row" style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 1fr 1fr auto", gap: 8, alignItems: "end" }}>
-                                    <Select label="Day" value={slot.dayOfWeek} onChange={e => updateSlot(i, "dayOfWeek", e.target.value)} style={{ height: 36, fontSize: 12 }}>
-                                        {DAYS.map(d => <option key={d} value={d}>{d}</option>)}
-                                    </Select>
-                                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                                        <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>Start</label>
-                                        <input type="time" value={slot.startTime} onChange={e => updateSlot(i, "startTime", e.target.value)} style={{ width: "100%", height: 36, background: "var(--bg-2)", border: `1px solid ${slotError ? "var(--danger)" : "var(--border)"}`, borderRadius: "var(--radius)", color: "var(--text)", padding: "0 8px", fontSize: 13, fontFamily: "var(--font-body)", outline: "none" }} />
-                                    </div>
-                                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                                        <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>End</label>
-                                        <input type="time" value={slot.endTime} onChange={e => updateSlot(i, "endTime", e.target.value)} style={{ width: "100%", height: 36, background: "var(--bg-2)", border: `1px solid ${slotError ? "var(--danger)" : "var(--border)"}`, borderRadius: "var(--radius)", color: "var(--text)", padding: "0 8px", fontSize: 13, fontFamily: "var(--font-body)", outline: "none" }} />
-                                    </div>
-                                    <Select label="Type" value={slot.slotType} onChange={e => updateSlot(i, "slotType", e.target.value)} style={{ height: 36, fontSize: 12 }}>
-                                        {SLOT_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
-                                    </Select>
-                                    <div style={{ display: "flex", alignItems: "flex-end" }}>
-                                        <Btn size="sm" variant="danger" onClick={() => removeSlot(i)} disabled={slots.length === 1}>✕</Btn>
-                                    </div>
-                                </div>
-                                <div className="slot-row-full">
-                                    {slot.slotType === "SUBJECT" && (
-                                        <Select label="Subject" value={slot.classSubjectId} onChange={e => updateSlot(i, "classSubjectId", e.target.value)} style={{ height: 36, fontSize: 12 }}>
-                                            <option value="">Select subject</option>
-                                            {classSubjects.map(s => <option key={s.id} value={s.id}>{s.subjectName}</option>)}
-                                        </Select>
-                                    )}
-                                    {slot.slotType === "ACTIVITY" && (
-                                        <Input label="Activity label" value={slot.activityLabel} onChange={e => updateSlot(i, "activityLabel", e.target.value)} placeholder="e.g. Morning break" style={{ height: 36 }} />
-                                    )}
-                                </div>
-                                {slotError && <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--danger)", padding: "5px 8px", background: "var(--danger-dim)", borderRadius: 6 }}>⚠ {slotError}</div>}
-                            </div>
-                        );
-                    })}
-                </div>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: 10, flexWrap: "wrap", gap: 8 }}>
-                    <Btn variant="ghost" size="sm" onClick={addSlot}>+ Add Slot</Btn>
-                    {hasSlotErrors && <span style={{ fontSize: 11, color: "var(--danger)" }}>⚠ Fix time conflicts to continue</span>}
-                </div>
-                <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20, flexWrap: "wrap" }}>
-                    <Btn variant="ghost" onClick={() => setShowPublish(false)}>Cancel</Btn>
-                    <Btn loading={publishing} onClick={handlePublish} disabled={hasSlotErrors}>
-                        {isUpdating ? "Update Timetable" : "Publish Timetable"}
-                    </Btn>
-                </div>
-            </Modal>
+            <TimetablePublishModal
+                open={showPublish}
+                onClose={() => setShowPublish(false)}
+                isUpdating={isUpdating}
+                publishNotes={publishNotes}
+                setPublishNotes={setPublishNotes}
+                publishing={publishing}
+                onPublish={handlePublish}
+                timeFrames={timeFrames}
+                setTimeFrames={setTimeFrames}
+                slotGrid={slotGrid}
+                setSlotGrid={setSlotGrid}
+                classSubjects={classSubjects}
+            />
         </div>
     );
 }
