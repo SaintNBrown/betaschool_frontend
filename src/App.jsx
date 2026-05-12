@@ -4938,7 +4938,7 @@ function TimetablesPage() {
     const [publishing, setPublishing] = useState(false);
     const [publishNotes, setPublishNotes] = useState("");
     const [isUpdating, setIsUpdating] = useState(false);
-    const [slots, setSlots] = useState([{ dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: 1 }]);
+    //const [slots, setSlots] = useState([{ dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: 1 }]);
     const [loadingClassSessions, setLoadingClassSessions] = useState(false);
     // FIX: conflicts state
     const [conflicts, setConflicts] = useState([]);
@@ -4950,7 +4950,7 @@ function TimetablesPage() {
     const toast = useToast();
     const { user } = useAuth();
     const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
-//    const SLOT_TYPES = ["SUBJECT", "ACTIVITY"];
+    //    const SLOT_TYPES = ["SUBJECT", "ACTIVITY"];
 
     const toMinutes = (t) => {
         if (!t) return null;
@@ -5041,20 +5041,51 @@ function TimetablesPage() {
     };
 
     const handlePublish = async () => {
+        const slots = buildSlotsPayload(timeFrames, slotGrid);
+
+        if (!slots.length) {
+            toast.warn("Add at least one complete slot");
+            return;
+        }
+
+        // if (hasSlotErrors) {
+        //     toast.warn("Fix all time conflicts before saving.");
+        //     return;
+        // }
+
         const payload = {
             notes: publishNotes || undefined,
-            slots: buildSlotsPayload(timeFrames, slotGrid),
+            slots: slots.map((s, i) => ({
+                dayOfWeek: s.dayOfWeek,
+                startTime: s.startTime,
+                endTime: s.endTime,
+                slotType: s.slotType,
+                classSubjectId: s.classSubjectId
+                    ? Number(s.classSubjectId)
+                    : undefined,
+                activityLabel: s.activityLabel || undefined,
+                sortOrder: i + 1,
+            })),
         };
-        if (!payload.slots.length) { toast.warn("Add at least one complete slot"); return; }
-        //if (hasSlotErrors) { toast.warn("Fix all time conflicts before saving."); return; }
+
         setPublishing(true);
+
         try {
-            const payload = { notes: publishNotes || undefined, slots: validSlots.map((s, i) => ({ dayOfWeek: s.dayOfWeek, startTime: s.startTime, endTime: s.endTime, slotType: s.slotType, classSubjectId: s.classSubjectId ? parseInt(s.classSubjectId, 10) : undefined, activityLabel: s.activityLabel || undefined, sortOrder: i + 1 })) };
             await api.publishTimetable(selectedCS, payload);
-            toast.success(isUpdating ? "Timetable updated" : "Timetable published");
-            setShowPublish(false); handleSelectCS(selectedCS);
-        } catch (e) { toast.error(e.message); }
-        setPublishing(false);
+
+            toast.success(
+                isUpdating
+                    ? "Timetable updated"
+                    : "Timetable published"
+            );
+
+            setShowPublish(false);
+            handleSelectCS(selectedCS);
+        } catch (e) {
+            toast.error(e.message || "Failed to publish timetable");
+        } finally {
+            setPublishing(false);
+        }
     };
 
     const handleDeleteVersion = async (timetableId) => {
