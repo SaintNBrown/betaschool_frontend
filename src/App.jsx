@@ -1055,6 +1055,9 @@ async function exportTimetablePDF({ timetable, schoolName }) {
         head,
         body,
         startY,
+
+        tableWidth: "auto",
+
         styles: {
             font: "times",
             fontSize: 9,
@@ -1063,8 +1066,11 @@ async function exportTimetablePDF({ timetable, schoolName }) {
             textColor: [15, 15, 15],
             lineColor: [120, 120, 120],
             lineWidth: 0.3,
-            tableWidth: "auto",
+
+            // IMPORTANT
+            cellWidth: "wrap",
         },
+
         headStyles: {
             font: "times",
             fontStyle: "bold",
@@ -1075,6 +1081,7 @@ async function exportTimetablePDF({ timetable, schoolName }) {
             lineWidth: 0.3,
             halign: "center",
         },
+
         columnStyles: {
             0: {
                 font: "times",
@@ -1082,11 +1089,21 @@ async function exportTimetablePDF({ timetable, schoolName }) {
                 halign: "left",
                 fillColor: [220, 228, 240],
                 textColor: [10, 10, 10],
+
+                // IMPORTANT
                 cellWidth: "wrap",
             },
         },
-        alternateRowStyles: { fillColor: [248, 249, 252] },
-        bodyStyles: { fillColor: [255, 255, 255], textColor: [15, 15, 15] },
+
+        alternateRowStyles: {
+            fillColor: [248, 249, 252],
+        },
+
+        bodyStyles: {
+            fillColor: [255, 255, 255],
+            textColor: [15, 15, 15],
+        },
+
         margin: { left: 10, right: 10 },
     });
 
