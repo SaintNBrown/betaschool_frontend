@@ -2310,6 +2310,10 @@ function ReportCardsPage() {
     // ── Active job state ─────────────────────────────────────────────────────
     const [activeJob, setActiveJob] = useState(null);   // { jobId, status, progress_pct, result_summary }
     const [creating, setCreating] = useState(false);
+
+    const [csMap, setCsMap] = useState({});   // classSessionId → className
+    const [termMap, setTermMap] = useState({}); // termId → termNumber
+
     const pollRef = useRef(null);
 
     // ── Recent completed jobs ────────────────────────────────────────────────
@@ -2318,10 +2322,46 @@ function ReportCardsPage() {
 
     // ── Load selectors on mount ──────────────────────────────────────────────
     useEffect(() => {
-        Promise.all([api.getSessions(), api.getClasses()])
-            .then(([s]) => setSessions(s.data || []))
-            .catch(() => toast.error("Failed to load sessions"))
-            .finally(() => setLoadingSelectors(false));
+        const load = async () => {
+            try {
+                const sessRes = await api.getSessions();
+                const allSessions = sessRes.data || [];
+                setSessions(allSessions);
+
+                // Fetch all class-sessions across all sessions in parallel
+                const csResults = await Promise.all(
+                    allSessions.map(s => api.getClassSessions(s.id).catch(() => ({ data: [] })))
+                );
+
+                const newCsMap = {};
+                const allCSList = [];
+                csResults.forEach(r => {
+                    (r.data || []).forEach(cs => {
+                        newCsMap[String(cs.id)] = cs.className;
+                        allCSList.push(cs);
+                    });
+                });
+                setCsMap(newCsMap);
+
+                // Fetch all terms for all class-sessions in parallel
+                const termResults = await Promise.all(
+                    allCSList.map(cs => api.getTerms(cs.id).catch(() => ({ data: [] })))
+                );
+
+                const newTermMap = {};
+                termResults.forEach(r => {
+                    (r.data || []).forEach(t => {
+                        newTermMap[String(t.id)] = t.termNumber;
+                    });
+                });
+                setTermMap(newTermMap);
+            } catch {
+                toast.error("Failed to load sessions");
+            } finally {
+                setLoadingSelectors(false);
+            }
+        };
+        load();
     }, []);
 
     useEffect(() => {
@@ -2622,17 +2662,16 @@ function ReportCardsPage() {
                             {
                                 label: "Class",
                                 render: r => {
-                                    const params = typeof r.params === "string" ? JSON.parse(r.params) : r.params;
-                                    const cs = classSessions.find(c => String(c.id) === String(params?.classSessionId));
-                                    return cs?.className ?? `Class ID ${params?.classSessionId ?? "—"}`;
+                                    const params = typeof r.params === "string" ? JSON.parse(r.params) : (r.params ?? {});
+                                    return csMap[String(params?.classSessionId)] ?? `Class ID ${params?.classSessionId ?? "—"}`;
                                 }
                             },
                             {
                                 label: "Term",
                                 render: r => {
-                                    const params = typeof r.params === "string" ? JSON.parse(r.params) : r.params;
-                                    const term = terms.find(t => String(t.id) === String(params?.termId));
-                                    return term ? `Term ${term.termNumber}` : `Term ID ${params?.termId ?? "—"}`;
+                                    const params = typeof r.params === "string" ? JSON.parse(r.params) : (r.params ?? {});
+                                    const termNumber = termMap[String(params?.termId)];
+                                    return termNumber != null ? `Term ${termNumber}` : `Term ID ${params?.termId ?? "—"}`;
                                 }
                             },
                             {
