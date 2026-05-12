@@ -1063,6 +1063,7 @@ async function exportTimetablePDF({ timetable, schoolName }) {
             textColor: [15, 15, 15],
             lineColor: [120, 120, 120],
             lineWidth: 0.3,
+            tableWidth: "auto",
         },
         headStyles: {
             font: "times",
@@ -1081,7 +1082,7 @@ async function exportTimetablePDF({ timetable, schoolName }) {
                 halign: "left",
                 fillColor: [220, 228, 240],
                 textColor: [10, 10, 10],
-                cellWidth: 18,
+                cellWidth: "wrap",
             },
         },
         alternateRowStyles: { fillColor: [248, 249, 252] },
