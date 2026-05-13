@@ -989,6 +989,11 @@ async function exportTimetablePDF({ timetable, schoolName }) {
 
     const timeFrames = getTimeFrames(timetable);
 
+    const margin = 10;
+    const usableWidth = pageWidth - margin * 2;
+    const dayColWidth = 18;
+    const timeColWidth = (usableWidth - dayColWidth) / timeFrames.length;
+
     if (timeFrames.length === 0) {
         doc.text("No schedule data found.", 14, startY + 10);
         doc.save(`Timetable_${timetable.className}.pdf`);
@@ -1056,12 +1061,12 @@ async function exportTimetablePDF({ timetable, schoolName }) {
         body,
         startY,
 
-        tableWidth: "auto",
+        tableWidth: usableWidth,
 
         styles: {
             font: "times",
-            fontSize: 9,
-            cellPadding: 4,
+            fontSize: 7,
+            cellPadding: 2,
             valign: "middle",
             textColor: [15, 15, 15],
             lineColor: [120, 120, 120],
@@ -1074,7 +1079,7 @@ async function exportTimetablePDF({ timetable, schoolName }) {
         headStyles: {
             font: "times",
             fontStyle: "bold",
-            fontSize: 8,
+            fontSize: 6.5,
             fillColor: [20, 30, 48],
             textColor: [255, 255, 255],
             lineColor: [20, 30, 48],
@@ -1089,10 +1094,12 @@ async function exportTimetablePDF({ timetable, schoolName }) {
                 halign: "left",
                 fillColor: [220, 228, 240],
                 textColor: [10, 10, 10],
-
-                // IMPORTANT
-                cellWidth: "wrap",
+                cellWidth: dayColWidth,
             },
+
+            ...Object.fromEntries(
+                timeFrames.map((_, i) => [i + 1, { cellWidth: timeColWidth }])
+            ),
         },
 
         alternateRowStyles: {
