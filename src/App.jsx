@@ -514,6 +514,12 @@ const api = {
 
     getTimetableConflicts: (classSessionId) => apiFetch(`/timetables/class-sessions/${classSessionId}/conflicts`),
 
+    generateTimetable: (classSessionId, data) =>
+        apiFetch(`/timetables/class-sessions/${classSessionId}/generate`, {
+            method: "POST",
+            body: JSON.stringify(data),
+        }),
+
 };
 
 function extractId(val) {
@@ -977,6 +983,438 @@ const fmtTime = (t) => {
     if (!t) return "";
     return t.slice(0, 5);
 };
+
+// ─────────────────────────────────────────────
+// 2. GenerateTimetableModal COMPONENT
+//
+// Drop this anywhere above TimetablesPage in your file.
+// It is invoked from TimetablesPage via the "Auto-Generate" button.
+//
+// Props:
+//   open            boolean
+//   onClose         () => void
+//   classSessionId  string | number
+//   classSubjects   ClassSubjectItem[]   (already loaded in TimetablesPage)
+//   teachers        TeacherSummary[]     (already loaded in TimetablesPage — see note 3)
+//   onGenerated     () => void           (called after success to refresh the timetable)
+// ─────────────────────────────────────────────
+
+const ALL_DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
+
+function GenerateTimetableModal({
+    open, onClose, classSessionId, classSubjects, teachers, onGenerated,
+}) {
+    const toast = useToast();
+    const [generating, setGenerating] = useState(false);
+
+    // ── Operating days ───────────────────────────────────────────────────────
+    const [operatingDays, setOperatingDays] = useState([...ALL_DAYS]);
+
+    // ── Timing ───────────────────────────────────────────────────────────────
+    const [schoolStartTime, setSchoolStartTime] = useState("08:00");
+    const [slotDurationMinutes, setSlotDurationMinutes] = useState(40);
+
+    // ── Notes ────────────────────────────────────────────────────────────────
+    const [notes, setNotes] = useState("");
+
+    // ── Subject frequencies ──────────────────────────────────────────────────
+    // [{ classSubjectId: number, periodsPerWeek: number }]
+    const [frequencies, setFrequencies] = useState([]);
+
+    // ── Activities ───────────────────────────────────────────────────────────
+    // [{ label: string, durationMinutes: number, afterSlotNumber: number }]
+    const [activities, setActivities] = useState([
+        { label: "Break", durationMinutes: 15, afterSlotNumber: 3 },
+    ]);
+
+    // ── Teacher unavailability ────────────────────────────────────────────────
+    // [{ teacherId: number, unavailableDays: string[] }]
+    const [unavailability, setUnavailability] = useState([]);
+
+    // Initialise frequencies whenever classSubjects changes or modal opens
+    // Default 1 period per week for each subject
+    useEffect(() => {
+        if (!open) return;
+        setFrequencies(
+            classSubjects.map(cs => ({ classSubjectId: cs.id, periodsPerWeek: 1 }))
+        );
+    }, [open, classSubjects]);
+
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    const toggleDay = (day) => {
+        setOperatingDays(prev =>
+            prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day].sort((a, b) => ALL_DAYS.indexOf(a) - ALL_DAYS.indexOf(b))
+        );
+    };
+
+    const updateFrequency = (classSubjectId, periodsPerWeek) => {
+        setFrequencies(prev => prev.map(f =>
+            f.classSubjectId === classSubjectId ? { ...f, periodsPerWeek: Math.max(0, parseInt(periodsPerWeek, 10) || 0) } : f
+        ));
+    };
+
+    const addActivity = () => {
+        setActivities(prev => [...prev, { label: "", durationMinutes: 15, afterSlotNumber: 1 }]);
+    };
+    const removeActivity = (i) => setActivities(prev => prev.filter((_, idx) => idx !== i));
+    const updateActivity = (i, field, value) => {
+        setActivities(prev => prev.map((a, idx) =>
+            idx === i ? { ...a, [field]: field === "label" ? value : (parseInt(value, 10) || 0) } : a
+        ));
+    };
+
+    const addUnavailability = () => {
+        if (teachers.length === 0) return;
+        setUnavailability(prev => [...prev, { teacherId: teachers[0].id, unavailableDays: [] }]);
+    };
+    const removeUnavailability = (i) => setUnavailability(prev => prev.filter((_, idx) => idx !== i));
+    const updateUnavailTeacher = (i, teacherId) => {
+        setUnavailability(prev => prev.map((u, idx) =>
+            idx === i ? { ...u, teacherId: parseInt(teacherId, 10) } : u
+        ));
+    };
+    const toggleUnavailDay = (i, day) => {
+        setUnavailability(prev => prev.map((u, idx) => {
+            if (idx !== i) return u;
+            const days = u.unavailableDays.includes(day)
+                ? u.unavailableDays.filter(d => d !== day)
+                : [...u.unavailableDays, day];
+            return { ...u, unavailableDays: days };
+        }));
+    };
+
+    // ── Validation ────────────────────────────────────────────────────────────
+
+    const totalPeriods = frequencies.reduce((sum, f) => sum + f.periodsPerWeek, 0);
+    const activityErrors = activities.map(a => {
+        if (!a.label.trim()) return "Label required";
+        if (a.durationMinutes < 1) return "Duration must be ≥ 1 min";
+        if (a.afterSlotNumber < 1) return "After slot must be ≥ 1";
+        return null;
+    });
+    const hasErrors =
+        operatingDays.length === 0 ||
+        slotDurationMinutes < 1 ||
+        !schoolStartTime ||
+        frequencies.every(f => f.periodsPerWeek === 0) ||
+        activityErrors.some(Boolean);
+
+    // ── Submit ────────────────────────────────────────────────────────────────
+
+    const handleGenerate = async () => {
+        if (hasErrors) return;
+        setGenerating(true);
+        try {
+            const payload = {
+                operatingDays,
+                slotDurationMinutes: parseInt(slotDurationMinutes, 10),
+                schoolStartTime,
+                subjectFrequencies: frequencies.filter(f => f.periodsPerWeek > 0),
+                activities: activities.length > 0 ? activities : undefined,
+                teacherUnavailableDays: unavailability.filter(u => u.unavailableDays.length > 0),
+                notes: notes.trim() || undefined,
+            };
+            await api.generateTimetable(classSessionId, payload);
+            toast.success("Timetable generated and published successfully.");
+            onGenerated();
+            onClose();
+        } catch (e) {
+            toast.error(e.message || "Generation failed. Check constraints and try again.");
+        }
+        setGenerating(false);
+    };
+
+    // ── Section header style ──────────────────────────────────────────────────
+    const sectionLabel = (text) => (
+        <div style={{
+            fontSize: 10, fontWeight: 700, color: "var(--text-3)",
+            letterSpacing: "0.07em", marginBottom: 10, marginTop: 4,
+        }}>
+            {text}
+        </div>
+    );
+
+    const inputStyle = {
+        height: 36, background: "var(--bg-1)",
+        border: "1px solid var(--border)",
+        borderRadius: "var(--radius)", color: "var(--text)",
+        padding: "0 10px", fontSize: 13,
+        fontFamily: "var(--font-body)", outline: "none",
+    };
+
+    return (
+        <Modal open={open} onClose={onClose} title="Auto-Generate Timetable" width={680}>
+
+            {/* Info banner */}
+            <div style={{
+                padding: "10px 14px", background: "var(--accent-dim)",
+                border: "1px solid rgba(79,142,247,0.25)", borderRadius: "var(--radius)",
+                fontSize: 12, color: "var(--accent)", marginBottom: 20, lineHeight: 1.6,
+            }}>
+                ✦ The generator will automatically schedule subjects across the week respecting teacher conflicts,
+                consecutive period limits, and all activity placements. It publishes immediately on success.
+            </div>
+
+            {/* ── Operating days ── */}
+            {sectionLabel("OPERATING DAYS")}
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 20 }}>
+                {ALL_DAYS.map(day => {
+                    const active = operatingDays.includes(day);
+                    return (
+                        <button key={day} onClick={() => toggleDay(day)} style={{
+                            padding: "6px 14px", borderRadius: "var(--radius)",
+                            border: `1px solid ${active ? "var(--accent)" : "var(--border)"}`,
+                            background: active ? "var(--accent-dim)" : "var(--bg-2)",
+                            color: active ? "var(--accent)" : "var(--text-2)",
+                            fontSize: 12, fontWeight: active ? 700 : 400,
+                            cursor: "pointer", fontFamily: "var(--font-body)",
+                            transition: "all .15s",
+                        }}>
+                            {day.slice(0, 3)}
+                        </button>
+                    );
+                })}
+                {operatingDays.length === 0 && (
+                    <span style={{ fontSize: 11, color: "var(--danger)", marginLeft: 4, alignSelf: "center" }}>
+                        ⚠ Select at least one day
+                    </span>
+                )}
+            </div>
+
+            {/* ── Timing ── */}
+            {sectionLabel("SCHOOL TIMING")}
+            <div style={{
+                display: "grid", gridTemplateColumns: "1fr 1fr 1fr",
+                gap: 12, marginBottom: 20,
+            }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>
+                        School start time
+                    </label>
+                    <input type="time" value={schoolStartTime}
+                        onChange={e => setSchoolStartTime(e.target.value)}
+                        style={{ ...inputStyle, width: "100%" }} />
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>
+                        Period duration (minutes)
+                    </label>
+                    <input type="number" min="5" max="120" value={slotDurationMinutes}
+                        onChange={e => setSlotDurationMinutes(e.target.value)}
+                        style={{ ...inputStyle, width: "100%" }} />
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>
+                        Notes (optional)
+                    </label>
+                    <input type="text" value={notes}
+                        onChange={e => setNotes(e.target.value)}
+                        placeholder="e.g. First term"
+                        style={{ ...inputStyle, width: "100%" }} />
+                </div>
+            </div>
+
+            {/* ── Activities / breaks ── */}
+            {sectionLabel("ACTIVITIES & BREAKS")}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 6 }}>
+                {activities.map((a, i) => (
+                    <div key={i} style={{
+                        display: "grid", gridTemplateColumns: "1.6fr 1fr 1fr auto",
+                        gap: 8, alignItems: "end",
+                        padding: "10px 12px", background: "var(--bg-2)",
+                        borderRadius: "var(--radius)",
+                        border: `1px solid ${activityErrors[i] ? "rgba(244,63,94,.4)" : "var(--border)"}`,
+                    }}>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                            <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>LABEL</label>
+                            <input value={a.label} onChange={e => updateActivity(i, "label", e.target.value)}
+                                placeholder="e.g. Break, Assembly"
+                                style={{ ...inputStyle, width: "100%" }} />
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                            <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>DURATION (MIN)</label>
+                            <input type="number" min="1" value={a.durationMinutes}
+                                onChange={e => updateActivity(i, "durationMinutes", e.target.value)}
+                                style={{ ...inputStyle, width: "100%" }} />
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                            <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>AFTER SLOT #</label>
+                            <input type="number" min="1" value={a.afterSlotNumber}
+                                onChange={e => updateActivity(i, "afterSlotNumber", e.target.value)}
+                                style={{ ...inputStyle, width: "100%" }} />
+                        </div>
+                        <div style={{ display: "flex", alignItems: "flex-end" }}>
+                            <Btn size="sm" variant="danger" onClick={() => removeActivity(i)}>✕</Btn>
+                        </div>
+                        {activityErrors[i] && (
+                            <div style={{
+                                gridColumn: "1 / -1", fontSize: 11,
+                                color: "var(--danger)", paddingTop: 2,
+                            }}>
+                                ⚠ {activityErrors[i]}
+                            </div>
+                        )}
+                    </div>
+                ))}
+            </div>
+            <div style={{ marginBottom: 20 }}>
+                <Btn variant="ghost" size="sm" onClick={addActivity}>+ Add Activity</Btn>
+                <span style={{ fontSize: 11, color: "var(--text-3)", marginLeft: 10 }}>
+                    "After slot #" means the activity is placed after the Nth subject period each day.
+                </span>
+            </div>
+
+            {/* ── Subject frequencies ── */}
+            {sectionLabel(`SUBJECT PERIODS PER WEEK  ·  Total: ${totalPeriods}`)}
+            {classSubjects.length === 0 ? (
+                <div style={{ fontSize: 13, color: "var(--text-3)", marginBottom: 20 }}>
+                    No subjects assigned to this class yet.
+                </div>
+            ) : (
+                <div style={{
+                    maxHeight: 220, overflowY: "auto",
+                    border: "1px solid var(--border)", borderRadius: "var(--radius)",
+                    marginBottom: 20,
+                }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                        <thead>
+                            <tr style={{ background: "var(--bg-2)" }}>
+                                <th style={{
+                                    padding: "8px 12px", fontSize: 10, fontWeight: 700,
+                                    color: "var(--text-3)", textAlign: "left",
+                                    borderBottom: "1px solid var(--border)", letterSpacing: "0.06em",
+                                }}>SUBJECT</th>
+                                <th style={{
+                                    padding: "8px 12px", fontSize: 10, fontWeight: 700,
+                                    color: "var(--text-3)", textAlign: "left",
+                                    borderBottom: "1px solid var(--border)", letterSpacing: "0.06em",
+                                }}>TEACHER</th>
+                                <th style={{
+                                    padding: "8px 12px", fontSize: 10, fontWeight: 700,
+                                    color: "var(--text-3)", textAlign: "center",
+                                    borderBottom: "1px solid var(--border)", letterSpacing: "0.06em",
+                                    width: 120,
+                                }}>PERIODS / WEEK</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {classSubjects.map((cs, i) => {
+                                const freq = frequencies.find(f => f.classSubjectId === cs.id);
+                                return (
+                                    <tr key={cs.id} style={{
+                                        borderTop: i > 0 ? "1px solid var(--border)" : "none",
+                                    }}>
+                                        <td style={{ padding: "8px 12px", fontSize: 13, fontWeight: 500 }}>
+                                            {cs.subjectName}
+                                            {cs.isElective && (
+                                                <Badge color="warn" style={{ marginLeft: 6, fontSize: 9 }}>Elective</Badge>
+                                            )}
+                                        </td>
+                                        <td style={{ padding: "8px 12px", fontSize: 12, color: "var(--text-2)" }}>
+                                            {cs.teacherName || <span style={{ color: "var(--text-3)" }}>Unassigned</span>}
+                                        </td>
+                                        <td style={{ padding: "6px 12px", textAlign: "center" }}>
+                                            <input type="number" min="0" max="20"
+                                                value={freq?.periodsPerWeek ?? 1}
+                                                onChange={e => updateFrequency(cs.id, e.target.value)}
+                                                style={{
+                                                    ...inputStyle,
+                                                    width: 64, textAlign: "center",
+                                                    background: (freq?.periodsPerWeek ?? 1) === 0
+                                                        ? "var(--bg-3)" : "var(--bg-1)",
+                                                    color: (freq?.periodsPerWeek ?? 1) === 0
+                                                        ? "var(--text-3)" : "var(--text)",
+                                                }} />
+                                        </td>
+                                    </tr>
+                                );
+                            })}
+                        </tbody>
+                    </table>
+                </div>
+            )}
+
+            {/* ── Teacher unavailability ── */}
+            {sectionLabel("TEACHER UNAVAILABILITY (optional)")}
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 8 }}>
+                {unavailability.map((u, i) => {
+                    const teacher = teachers.find(t => t.id === u.teacherId);
+                    return (
+                        <div key={i} style={{
+                            padding: "10px 12px", background: "var(--bg-2)",
+                            borderRadius: "var(--radius)", border: "1px solid var(--border)",
+                            display: "flex", flexDirection: "column", gap: 8,
+                        }}>
+                            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                                <select value={u.teacherId}
+                                    onChange={e => updateUnavailTeacher(i, e.target.value)}
+                                    style={{ ...inputStyle, flex: 1 }}>
+                                    {teachers.map(t => (
+                                        <option key={t.id} value={t.id}>
+                                            {t.surname}, {t.otherNames}
+                                        </option>
+                                    ))}
+                                </select>
+                                <Btn size="sm" variant="danger" onClick={() => removeUnavailability(i)}>✕</Btn>
+                            </div>
+                            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                {ALL_DAYS.filter(d => operatingDays.includes(d)).map(day => {
+                                    const blocked = u.unavailableDays.includes(day);
+                                    return (
+                                        <button key={day} onClick={() => toggleUnavailDay(i, day)} style={{
+                                            padding: "4px 10px", borderRadius: 6,
+                                            border: `1px solid ${blocked ? "var(--danger)" : "var(--border)"}`,
+                                            background: blocked ? "var(--danger-dim)" : "var(--bg-3)",
+                                            color: blocked ? "var(--danger)" : "var(--text-3)",
+                                            fontSize: 11, fontWeight: blocked ? 700 : 400,
+                                            cursor: "pointer", fontFamily: "var(--font-body)",
+                                            transition: "all .1s",
+                                        }}>
+                                            {day.slice(0, 3)}
+                                        </button>
+                                    );
+                                })}
+                                <span style={{ fontSize: 11, color: "var(--text-3)", alignSelf: "center", marginLeft: 4 }}>
+                                    {u.unavailableDays.length === 0 ? "No days blocked" : `${u.unavailableDays.length} day(s) blocked`}
+                                </span>
+                            </div>
+                        </div>
+                    );
+                })}
+            </div>
+            <div style={{ marginBottom: 24 }}>
+                <Btn variant="ghost" size="sm" onClick={addUnavailability} disabled={teachers.length === 0}>
+                    + Add Teacher Unavailability
+                </Btn>
+            </div>
+
+            {/* Validation summary */}
+            {hasErrors && (
+                <div style={{
+                    padding: "10px 14px", background: "var(--danger-dim)",
+                    border: "1px solid rgba(244,63,94,.3)", borderRadius: "var(--radius)",
+                    fontSize: 12, color: "var(--danger)", marginBottom: 16,
+                }}>
+                    ⚠ Fix the errors above before generating. Make sure at least one subject has periods &gt; 0.
+                </div>
+            )}
+
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", flexWrap: "wrap" }}>
+                <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
+                <Btn
+                    loading={generating}
+                    disabled={hasErrors}
+                    onClick={handleGenerate}
+                    variant="primary"
+                    icon={generating ? null : "✦"}
+                >
+                    {generating ? "Generating…" : "Generate Timetable"}
+                </Btn>
+            </div>
+        </Modal>
+    );
+}
 
 async function exportTimetablePDF({ timetable, schoolName }) {
     const JsPDF = await loadJsPDF();
@@ -4972,54 +5410,13 @@ function TimetablesPage() {
     const [downloadingPdf, setDownloadingPdf] = useState(false);
     const [timeFrames, setTimeFrames] = useState([{ startTime: "", endTime: "" }]);
     const [slotGrid, setSlotGrid] = useState(emptyGrid());
+    const [showGenerate, setShowGenerate] = useState(false);
     const toast = useToast();
     const { user } = useAuth();
-    const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
-    //    const SLOT_TYPES = ["SUBJECT", "ACTIVITY"];
 
-    const toMinutes = (t) => {
-        if (!t) return null;
-        const [h, m] = t.split(":").map(Number);
-        return h * 60 + m;
-    };
+    const [teachers, setTeachers] = useState([]);
 
-    // FIX: check ALL prior same-day slots, not just the first one found.
-    // const getSlotError = (slot, index, currentSlots) => {
-    //     const start = toMinutes(slot.startTime);
-    //     const end = toMinutes(slot.endTime);
-    //     if (start !== null && end !== null && end <= start) return "End time must be after start time.";
-    //     if (start !== null && index > 0) {
-    //         // Collect all prior slots on the same day and find the latest end time
-    //         let latestEnd = null;
-    //         let latestEndTime = null;
-    //         for (let j = 0; j < index; j++) {
-    //             if (currentSlots[j].dayOfWeek === slot.dayOfWeek) {
-    //                 const prevEnd = toMinutes(currentSlots[j].endTime);
-    //                 if (prevEnd !== null && (latestEnd === null || prevEnd > latestEnd)) {
-    //                     latestEnd = prevEnd;
-    //                     latestEndTime = currentSlots[j].endTime;
-    //                 }
-    //             }
-    //         }
-    //         if (latestEnd !== null && start < latestEnd) {
-    //             return `Must start at or after previous slot ends (${latestEndTime}).`;
-    //         }
-    //     }
-    //     return null;
-    // };
 
-    //const hasSlotErrors = slots.some((slot, i) => getSlotError(slot, i, slots) !== null);
-
-    // const slotsFromTimetable = (timetable) => {
-    //     if (!timetable?.schedule) return [];
-    //     const flat = [];
-    //     DAYS.forEach(day => {
-    //         (timetable.schedule[day] || []).forEach(slot => {
-    //             flat.push({ dayOfWeek: day, startTime: slot.startTime || "", endTime: slot.endTime || "", slotType: slot.slotType || "SUBJECT", classSubjectId: slot.classSubjectId ? String(slot.classSubjectId) : "", activityLabel: slot.activityLabel || "", sortOrder: slot.sortOrder ?? flat.length + 1 });
-    //         });
-    //     });
-    //     return flat.length > 0 ? flat : [{ dayOfWeek: "MONDAY", startTime: "", endTime: "", slotType: "SUBJECT", classSubjectId: "", activityLabel: "", sortOrder: 1 }];
-    // };
 
     useEffect(() => { api.getSessions().then(r => setSessions(r.data || [])).catch(() => { }); }, []);
 
@@ -5038,13 +5435,18 @@ function TimetablesPage() {
         setConflicts([]); setShowConflicts(false);
         if (!csId) return;
         setLoadingActive(true);
+
         try {
-            const [active, hist, subj] = await Promise.all([
+            const [active, hist, subj, tchr] = await Promise.all([
                 api.getActiveTimetable(csId).catch(() => null),
                 api.getTimetableHistory(csId).catch(() => ({ data: [] })),
                 api.getClassSubjects(csId).catch(() => ({ data: [] })),
+                api.getTeachers().catch(() => ({ data: [] }))
             ]);
-            setActiveTimetable(active?.data || null); setHistory(hist.data || []); setClassSubjects(subj.data || []);
+            setActiveTimetable(active?.data || null);
+            setHistory(hist.data || []);
+            setClassSubjects(subj.data || []);
+            setTeachers(tchr.data || []);
         } catch (e) { toast.error(e.message); }
         setLoadingActive(false);
     };
@@ -5172,6 +5574,11 @@ function TimetablesPage() {
                                         {downloadingPdf ? "Preparing…" : "Download PDF"}
                                     </Btn>
                                 )}
+
+                                <Btn size="sm" variant="ghost" icon="✦"
+                                    onClick={() => setShowGenerate(true)}>
+                                    Auto-Generate
+                                </Btn>
                                 <Btn size="sm" onClick={handleOpenModal} icon={activeTimetable ? "✏" : "+"}>
                                     {activeTimetable ? "Update Timetable" : "Publish New"}
                                 </Btn>
@@ -5252,6 +5659,15 @@ function TimetablesPage() {
                 slotGrid={slotGrid}
                 setSlotGrid={setSlotGrid}
                 classSubjects={classSubjects}
+            />
+
+            <GenerateTimetableModal
+                open={showGenerate}
+                onClose={() => setShowGenerate(false)}
+                classSessionId={selectedCS}
+                classSubjects={classSubjects}
+                teachers={teachers}
+                onGenerated={() => handleSelectCS(selectedCS)}
             />
         </div>
     );
