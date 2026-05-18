@@ -1022,10 +1022,11 @@ function GenerateTimetableModal({
     const [frequencies, setFrequencies] = useState([]);
 
     // ── Activities ───────────────────────────────────────────────────────────
-    // [{ label: string, durationMinutes: number, afterSlotNumber: number }]
     const [activities, setActivities] = useState([
-        { label: "Break", durationMinutes: 15, afterSlotNumber: 3 },
+        { label: "Devotion", durationMinutes: 15, afterSlotNumber: 0 },  // first thing
+        { label: "Break", durationMinutes: 15, afterSlotNumber: 3 },  // after 3rd period
     ]);
+
 
     // ── Teacher unavailability ────────────────────────────────────────────────
     // [{ teacherId: number, unavailableDays: string[] }]
@@ -1090,7 +1091,7 @@ function GenerateTimetableModal({
     const activityErrors = activities.map(a => {
         if (!a.label.trim()) return "Label required";
         if (a.durationMinutes < 1) return "Duration must be ≥ 1 min";
-        if (a.afterSlotNumber < 1) return "After slot must be ≥ 1";
+        if (a.afterSlotNumber < 0) return "After slot must be 0 or higher";  // ← was >= 1
         return null;
     });
     const hasErrors =
@@ -1240,9 +1241,14 @@ function GenerateTimetableModal({
                         </div>
                         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                             <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>AFTER SLOT #</label>
-                            <input type="number" min="1" value={a.afterSlotNumber}
+                            <input type="number" min="0" value={a.afterSlotNumber}
                                 onChange={e => updateActivity(i, "afterSlotNumber", e.target.value)}
                                 style={{ ...inputStyle, width: "100%" }} />
+                            <span style={{ fontSize: 9, color: "var(--text-3)", lineHeight: 1.4 }}>
+                                {a.afterSlotNumber === 0
+                                    ? "⬆ Before first period"        // ← helpful hint when 0
+                                    : `After period ${a.afterSlotNumber}`}
+                            </span>
                         </div>
                         <div style={{ display: "flex", alignItems: "flex-end" }}>
                             <Btn size="sm" variant="danger" onClick={() => removeActivity(i)}>✕</Btn>
