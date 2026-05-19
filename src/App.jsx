@@ -1431,12 +1431,8 @@ async function exportTimetablePDF({ timetable, schoolName }) {
     const subtitle = `${timetable.className} — ${timetable.sessionName} | Version ${timetable.version} | Generated: ${new Date().toLocaleDateString()}`;
     const startY = pdfHeader(doc, { schoolName, title: "Weekly Timetable", subtitle, pageWidth });
 
+    // FIX: all time frames across all days
     const timeFrames = getTimeFrames(timetable);
-
-    const margin = 10;
-    const usableWidth = pageWidth - margin * 2;
-    const dayColWidth = 18;
-    const timeColWidth = (usableWidth - dayColWidth) / timeFrames.length;
 
     if (timeFrames.length === 0) {
         doc.text("No schedule data found.", 14, startY + 10);
@@ -1444,16 +1440,20 @@ async function exportTimetablePDF({ timetable, schoolName }) {
         return;
     }
 
-    // Build lookup: day → startTime → slot
+    const margin = 10;
+    const usableWidth = pageWidth - margin * 2;
+    const dayColWidth = 18;
+    const timeColWidth = (usableWidth - dayColWidth) / timeFrames.length;
+
     const slotLookup = {};
     DAYS.forEach(day => {
         slotLookup[day] = {};
         (timetable.schedule?.[day] || []).forEach(slot => {
-            slotLookup[day][slot.startTime] = slot;
+            const key = `${slot.startTime}|${slot.endTime}`;
+            slotLookup[day][key] = slot;
         });
     });
 
-    // "HH:MM" → "H:MM AM/PM"
     const fmtAmPm = (t) => {
         if (!t) return "";
         const [h, m] = t.split(":").map(Number);
@@ -1461,34 +1461,32 @@ async function exportTimetablePDF({ timetable, schoolName }) {
         return `${h12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
     };
 
-    // Header row
     const head = [[
         { content: "Day", styles: { halign: "left", fontStyle: "bold" } },
         ...timeFrames.map(tf => ({
-            content: `${fmtAmPm(tf.startTime)} – ${fmtAmPm(tf.endTime)}`,
+            content: `${fmtAmPm(tf.startTime)}\n– ${fmtAmPm(tf.endTime)}`,
             styles: { halign: "center", fontSize: 7 },
         })),
     ]];
 
-    // Body: one row per day, one cell per time frame
     const body = DAYS.map(day => {
         const cells = [
             { content: day.slice(0, 3), styles: { fontStyle: "bold", halign: "left" } },
         ];
 
         timeFrames.forEach(tf => {
-            const slot = slotLookup[day]?.[tf.startTime];
+            // FIX: composite key lookup
+            const slot = slotLookup[day]?.[`${tf.startTime}|${tf.endTime}`];
             const label = slot
                 ? (slot.subjectName || slot.activityLabel || slot.slotType || "")
                 : "";
 
-            // Color by type
-            let fillColor = [255, 255, 255]; // white default
+            let fillColor = [255, 255, 255];
             if (slot) {
                 const lc = (slot.activityLabel || slot.slotType || "").toLowerCase();
-                if (lc.includes("break")) fillColor = [225, 245, 238]; // soft green
-                else if (lc.includes("devotion") || lc.includes("assembly")) fillColor = [238, 237, 254]; // soft purple
-                else if (slot.subjectName) fillColor = [245, 248, 255]; // soft blue for subjects
+                if (lc.includes("break")) fillColor = [225, 245, 238];
+                else if (lc.includes("devotion") || lc.includes("assembly")) fillColor = [238, 237, 254];
+                else if (slot.subjectName) fillColor = [245, 248, 255];
             }
 
             cells.push({
@@ -1504,9 +1502,7 @@ async function exportTimetablePDF({ timetable, schoolName }) {
         head,
         body,
         startY,
-
         tableWidth: usableWidth,
-
         styles: {
             font: "times",
             fontSize: 7,
@@ -1515,11 +1511,8 @@ async function exportTimetablePDF({ timetable, schoolName }) {
             textColor: [15, 15, 15],
             lineColor: [120, 120, 120],
             lineWidth: 0.3,
-
-            // IMPORTANT
             cellWidth: "wrap",
         },
-
         headStyles: {
             font: "times",
             fontStyle: "bold",
@@ -1530,7 +1523,6 @@ async function exportTimetablePDF({ timetable, schoolName }) {
             lineWidth: 0.3,
             halign: "center",
         },
-
         columnStyles: {
             0: {
                 font: "times",
@@ -1540,25 +1532,42 @@ async function exportTimetablePDF({ timetable, schoolName }) {
                 textColor: [10, 10, 10],
                 cellWidth: dayColWidth,
             },
-
             ...Object.fromEntries(
                 timeFrames.map((_, i) => [i + 1, { cellWidth: timeColWidth }])
             ),
         },
-
-        alternateRowStyles: {
-            fillColor: [248, 249, 252],
-        },
-
-        bodyStyles: {
-            fillColor: [255, 255, 255],
-            textColor: [15, 15, 15],
-        },
-
-        margin: { left: 10, right: 10 },
+        alternateRowStyles: { fillColor: [248, 249, 252] },
+        bodyStyles: { fillColor: [255, 255, 255], textColor: [15, 15, 15] },
+        margin: { left: margin, right: margin },
     });
 
     doc.save(`Timetable_${timetable.className}_${timetable.sessionName}.pdf`.replace(/\s+/g, "_"));
+}
+
+
+function buildGridFromTimetable(timetable) {
+    // FIX: use updated getTimeFrames that covers all days
+    const frames = getTimeFrames(timetable);
+    const grid = {};
+    TIMETABLE_DAYS.forEach(day => {
+        // FIX: build a composite-keyed lookup for this day
+        const dayLookup = {};
+        (timetable.schedule?.[day] || []).forEach(slot => {
+            dayLookup[`${slot.startTime}|${slot.endTime}`] = slot;
+        });
+
+        grid[day] = frames.map(tf => {
+            const slot = dayLookup[`${tf.startTime}|${tf.endTime}`];
+            return slot
+                ? {
+                    slotType: slot.slotType || "SUBJECT",
+                    classSubjectId: slot.classSubjectId ? String(slot.classSubjectId) : "",
+                    activityLabel: slot.activityLabel || "",
+                }
+                : { slotType: "SUBJECT", classSubjectId: "", activityLabel: "" };
+        });
+    });
+    return { frames, grid };
 }
 
 async function exportReportCardPDF({ reportCard, schoolName }) {
@@ -4869,16 +4878,22 @@ function ExaminationsPage() {
 
 function getTimeFrames(timetable) {
     const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
-    for (const day of DAYS) {
-        const slots = timetable.schedule?.[day] || [];
-        if (slots.length > 0) {
-            return slots
-                .slice()
-                .sort((a, b) => a.startTime.localeCompare(b.startTime))
-                .map(s => ({ startTime: s.startTime, endTime: s.endTime }));
-        }
-    }
-    return [];
+    const seen = new Map(); // key: "HH:MM|HH:MM" → { startTime, endTime }
+
+    DAYS.forEach(day => {
+        (timetable.schedule?.[day] || []).forEach(slot => {
+            const key = `${slot.startTime}|${slot.endTime}`;
+            if (!seen.has(key)) {
+                seen.set(key, { startTime: slot.startTime, endTime: slot.endTime });
+            }
+        });
+    });
+
+    // Sort chronologically by startTime, then endTime as tiebreaker
+    return Array.from(seen.values()).sort((a, b) => {
+        const cmp = a.startTime.localeCompare(b.startTime);
+        return cmp !== 0 ? cmp : a.endTime.localeCompare(b.endTime);
+    });
 }
 
 const TimetableGrid = ({ timetable }) => {
@@ -4894,7 +4909,6 @@ const TimetableGrid = ({ timetable }) => {
         { bg: "rgba(34,211,238,0.13)", border: "rgba(34,211,238,0.35)", text: "#22d3ee" },
     ];
 
-    // Stable color per unique subject/activity label
     const subjectColorMap = (() => {
         const map = {}; let idx = 0;
         DAYS.forEach(day => {
@@ -4905,22 +4919,22 @@ const TimetableGrid = ({ timetable }) => {
         });
         return map;
     })();
-
-    // Time frames from the first day with data
+ 
+    // FIX: collect ALL unique time frames across ALL days
     const timeFrames = getTimeFrames(timetable);
     if (timeFrames.length === 0) return null;
-
-    // Build lookup: day → startTime → slot object
+ 
+    // FIX: key by "startTime|endTime" to avoid collisions
     const slotLookup = {};
     DAYS.forEach(day => {
         slotLookup[day] = {};
         (timetable.schedule?.[day] || []).forEach(slot => {
-            slotLookup[day][slot.startTime] = slot;
+            slotLookup[day][`${slot.startTime}|${slot.endTime}`] = slot;
         });
     });
-
+ 
     const border = "1px solid var(--border)";
-
+ 
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div className="timetable-scroll" style={{
@@ -4932,8 +4946,6 @@ const TimetableGrid = ({ timetable }) => {
                         <col style={{ width: 56 }} />
                         {timeFrames.map((_, i) => <col key={i} />)}
                     </colgroup>
-
-                    {/* Header: corner cell + one th per time frame */}
                     <thead>
                         <tr>
                             <th style={{
@@ -4958,12 +4970,9 @@ const TimetableGrid = ({ timetable }) => {
                             ))}
                         </tr>
                     </thead>
-
-                    {/* Body: one row per day */}
                     <tbody>
                         {DAYS.map((day, di) => (
                             <tr key={day}>
-                                {/* Day label */}
                                 <td style={{
                                     padding: "10px 10px", fontSize: 10, fontWeight: 700,
                                     letterSpacing: "0.06em", color: "var(--text-2)",
@@ -4973,16 +4982,15 @@ const TimetableGrid = ({ timetable }) => {
                                 }}>
                                     {day.slice(0, 3)}
                                 </td>
-
-                                {/* One cell per time frame */}
                                 {timeFrames.map((tf, ti) => {
-                                    const slot = slotLookup[day]?.[tf.startTime];
+                                    // FIX: look up by composite key
+                                    const slot = slotLookup[day]?.[`${tf.startTime}|${tf.endTime}`];
                                     const label = slot
                                         ? (slot.subjectName || slot.activityLabel || slot.slotType || "")
                                         : null;
                                     const colorIdx = label != null ? (subjectColorMap[label] ?? 0) : null;
                                     const color = colorIdx != null ? SUBJECT_COLORS[colorIdx] : null;
-
+ 
                                     return (
                                         <td key={ti} style={{
                                             padding: 0,
@@ -5019,7 +5027,7 @@ const TimetableGrid = ({ timetable }) => {
                     </tbody>
                 </table>
             </div>
-
+ 
             {/* Legend */}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
                 {Object.entries(subjectColorMap).map(([label, colorIdx]) => {
