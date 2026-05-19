@@ -1544,32 +1544,6 @@ async function exportTimetablePDF({ timetable, schoolName }) {
     doc.save(`Timetable_${timetable.className}_${timetable.sessionName}.pdf`.replace(/\s+/g, "_"));
 }
 
-
-function buildGridFromTimetable(timetable) {
-    // FIX: use updated getTimeFrames that covers all days
-    const frames = getTimeFrames(timetable);
-    const grid = {};
-    TIMETABLE_DAYS.forEach(day => {
-        // FIX: build a composite-keyed lookup for this day
-        const dayLookup = {};
-        (timetable.schedule?.[day] || []).forEach(slot => {
-            dayLookup[`${slot.startTime}|${slot.endTime}`] = slot;
-        });
-
-        grid[day] = frames.map(tf => {
-            const slot = dayLookup[`${tf.startTime}|${tf.endTime}`];
-            return slot
-                ? {
-                    slotType: slot.slotType || "SUBJECT",
-                    classSubjectId: slot.classSubjectId ? String(slot.classSubjectId) : "",
-                    activityLabel: slot.activityLabel || "",
-                }
-                : { slotType: "SUBJECT", classSubjectId: "", activityLabel: "" };
-        });
-    });
-    return { frames, grid };
-}
-
 async function exportReportCardPDF({ reportCard, schoolName }) {
     const JsPDF = await loadJsPDF();
     const doc = new JsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
@@ -5053,11 +5027,18 @@ const TIMETABLE_DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
 
 // Converts a saved timetable back into the grid editor's state shape
 function buildGridFromTimetable(timetable) {
+    // FIX: use updated getTimeFrames that covers all days
     const frames = getTimeFrames(timetable);
     const grid = {};
     TIMETABLE_DAYS.forEach(day => {
+        // FIX: build a composite-keyed lookup for this day
+        const dayLookup = {};
+        (timetable.schedule?.[day] || []).forEach(slot => {
+            dayLookup[`${slot.startTime}|${slot.endTime}`] = slot;
+        });
+ 
         grid[day] = frames.map(tf => {
-            const slot = (timetable.schedule?.[day] || []).find(s => s.startTime === tf.startTime);
+            const slot = dayLookup[`${tf.startTime}|${tf.endTime}`];
             return slot
                 ? {
                     slotType: slot.slotType || "SUBJECT",
