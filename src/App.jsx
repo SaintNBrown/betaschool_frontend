@@ -1023,8 +1023,8 @@ function GenerateTimetableModal({
 
     // ── Activities ───────────────────────────────────────────────────────────
     const [activities, setActivities] = useState([
-        { label: "Devotion", durationMinutes: 15, afterSlotNumber: 0 },  // first thing
-        { label: "Break", durationMinutes: 15, afterSlotNumber: 3 },  // after 3rd period
+        { label: "Devotion", durationMinutes: 15, afterSlotNumber: 0, onlyOnDays: [] },
+        { label: "Break", durationMinutes: 15, afterSlotNumber: 3, onlyOnDays: [] },
     ]);
 
 
@@ -1037,7 +1037,11 @@ function GenerateTimetableModal({
     useEffect(() => {
         if (!open) return;
         setFrequencies(
-            classSubjects.map(cs => ({ classSubjectId: cs.id, periodsPerWeek: 1 }))
+            classSubjects.map(cs => ({
+                classSubjectId: cs.id,
+                periodsPerWeek: 1,
+                forceDouble: false,
+            }))
         );
     }, [open, classSubjects]);
 
@@ -1049,15 +1053,31 @@ function GenerateTimetableModal({
         );
     };
 
-    const updateFrequency = (classSubjectId, periodsPerWeek) => {
+    const toggleForceDouble = (classSubjectId) => {
         setFrequencies(prev => prev.map(f =>
-            f.classSubjectId === classSubjectId ? { ...f, periodsPerWeek: Math.max(0, parseInt(periodsPerWeek, 10) || 0) } : f
+            f.classSubjectId === classSubjectId
+                ? { ...f, forceDouble: !f.forceDouble }
+                : f
         ));
     };
 
     const addActivity = () => {
-        setActivities(prev => [...prev, { label: "", durationMinutes: 15, afterSlotNumber: 1 }]);
+        setActivities(prev => [
+            ...prev,
+            { label: "", durationMinutes: 15, afterSlotNumber: 1, onlyOnDays: [] },
+        ]);
     };
+
+    const toggleActivityDay = (i, day) => {
+        setActivities(prev => prev.map((a, idx) => {
+            if (idx !== i) return a;
+            const days = (a.onlyOnDays || []).includes(day)
+                ? (a.onlyOnDays || []).filter(d => d !== day)
+                : [...(a.onlyOnDays || []), day];
+            return { ...a, onlyOnDays: days };
+        }));
+    };
+
     const removeActivity = (i) => setActivities(prev => prev.filter((_, idx) => idx !== i));
     const updateActivity = (i, field, value) => {
         setActivities(prev => prev.map((a, idx) =>
@@ -1111,8 +1131,23 @@ function GenerateTimetableModal({
                 operatingDays,
                 slotDurationMinutes: parseInt(slotDurationMinutes, 10),
                 schoolStartTime,
-                subjectFrequencies: frequencies.filter(f => f.periodsPerWeek > 0),
-                activities: activities.length > 0 ? activities : undefined,
+                subjectFrequencies: frequencies
+                    .filter(f => f.periodsPerWeek > 0)
+                    .map(f => ({
+                        classSubjectId: f.classSubjectId,
+                        periodsPerWeek: f.periodsPerWeek,
+                        // only include forceDouble when true — keeps payload clean
+                        ...(f.forceDouble ? { forceDouble: true } : {}),
+                    })),
+                activities: activities.length > 0
+                    ? activities.map(a => ({
+                        label: a.label,
+                        durationMinutes: a.durationMinutes,
+                        afterSlotNumber: a.afterSlotNumber,
+                        // only include onlyOnDays when the admin restricted to specific days
+                        ...(a.onlyOnDays && a.onlyOnDays.length > 0 ? { onlyOnDays: a.onlyOnDays } : {}),
+                    }))
+                    : undefined,
                 teacherUnavailableDays: unavailability.filter(u => u.unavailableDays.length > 0),
                 notes: notes.trim() || undefined,
             };
@@ -1221,45 +1256,89 @@ function GenerateTimetableModal({
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 6 }}>
                 {activities.map((a, i) => (
                     <div key={i} style={{
-                        display: "grid", gridTemplateColumns: "1.6fr 1fr 1fr auto",
-                        gap: 8, alignItems: "end",
                         padding: "10px 12px", background: "var(--bg-2)",
                         borderRadius: "var(--radius)",
                         border: `1px solid ${activityErrors[i] ? "rgba(244,63,94,.4)" : "var(--border)"}`,
+                        display: "flex", flexDirection: "column", gap: 10,
                     }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                            <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>LABEL</label>
-                            <input value={a.label} onChange={e => updateActivity(i, "label", e.target.value)}
-                                placeholder="e.g. Break, Assembly"
-                                style={{ ...inputStyle, width: "100%" }} />
-                        </div>
-                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                            <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>DURATION (MIN)</label>
-                            <input type="number" min="1" value={a.durationMinutes}
-                                onChange={e => updateActivity(i, "durationMinutes", e.target.value)}
-                                style={{ ...inputStyle, width: "100%" }} />
-                        </div>
-                        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                            <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>AFTER SLOT #</label>
-                            <input type="number" min="0" value={a.afterSlotNumber}
-                                onChange={e => updateActivity(i, "afterSlotNumber", e.target.value)}
-                                style={{ ...inputStyle, width: "100%" }} />
-                            <span style={{ fontSize: 9, color: "var(--text-3)", lineHeight: 1.4 }}>
-                                {a.afterSlotNumber === 0
-                                    ? "⬆ Before first period"        // ← helpful hint when 0
-                                    : `After period ${a.afterSlotNumber}`}
-                            </span>
-                        </div>
-                        <div style={{ display: "flex", alignItems: "flex-end" }}>
-                            <Btn size="sm" variant="danger" onClick={() => removeActivity(i)}>✕</Btn>
-                        </div>
-                        {activityErrors[i] && (
-                            <div style={{
-                                gridColumn: "1 / -1", fontSize: 11,
-                                color: "var(--danger)", paddingTop: 2,
-                            }}>
-                                ⚠ {activityErrors[i]}
+                        {/* Row 1: label | duration | after slot | remove */}
+                        <div style={{
+                            display: "grid",
+                            gridTemplateColumns: "1.6fr 1fr 1fr auto",
+                            gap: 8, alignItems: "end",
+                        }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>LABEL</label>
+                                <input value={a.label}
+                                    onChange={e => updateActivity(i, "label", e.target.value)}
+                                    placeholder="e.g. Break, Devotion"
+                                    style={{ ...inputStyle, width: "100%" }} />
                             </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>DURATION (MIN)</label>
+                                <input type="number" min="1" value={a.durationMinutes}
+                                    onChange={e => updateActivity(i, "durationMinutes", e.target.value)}
+                                    style={{ ...inputStyle, width: "100%" }} />
+                            </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>AFTER SLOT #</label>
+                                <input type="number" min="0" value={a.afterSlotNumber}
+                                    onChange={e => updateActivity(i, "afterSlotNumber", e.target.value)}
+                                    style={{ ...inputStyle, width: "100%" }} />
+                                <span style={{ fontSize: 9, color: "var(--text-3)" }}>
+                                    {a.afterSlotNumber === 0 ? "⬆ Before first period" : `After period ${a.afterSlotNumber}`}
+                                </span>
+                            </div>
+                            <div style={{ display: "flex", alignItems: "flex-end" }}>
+                                <Btn size="sm" variant="danger" onClick={() => removeActivity(i)}>✕</Btn>
+                            </div>
+                        </div>
+
+                        {/* Row 2: onlyOnDays — optional day restriction */}
+                        <div>
+                            <div style={{
+                                fontSize: 10, color: "var(--text-3)", fontWeight: 600,
+                                letterSpacing: "0.06em", marginBottom: 6,
+                            }}>
+                                RESTRICT TO DAYS
+                                <span style={{ fontWeight: 400, marginLeft: 6, textTransform: "none", letterSpacing: 0 }}>
+                                    (leave blank = every operating day)
+                                </span>
+                            </div>
+                            <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                                {ALL_DAYS.filter(d => operatingDays.includes(d)).map(day => {
+                                    const selected = (a.onlyOnDays || []).includes(day);
+                                    return (
+                                        <button key={day} onClick={() => toggleActivityDay(i, day)} style={{
+                                            padding: "3px 10px", borderRadius: 6, fontSize: 11,
+                                            fontWeight: selected ? 700 : 400,
+                                            border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
+                                            background: selected ? "var(--accent-dim)" : "var(--bg-3)",
+                                            color: selected ? "var(--accent)" : "var(--text-3)",
+                                            cursor: "pointer", fontFamily: "var(--font-body)",
+                                            transition: "all .1s",
+                                        }}>
+                                            {day.slice(0, 3)}
+                                        </button>
+                                    );
+                                })}
+                                {(a.onlyOnDays || []).length > 0 && (
+                                    <button onClick={() => setActivities(prev => prev.map((act, idx) =>
+                                        idx === i ? { ...act, onlyOnDays: [] } : act
+                                    ))} style={{
+                                        padding: "3px 10px", borderRadius: 6, fontSize: 11,
+                                        border: "1px solid var(--border)", background: "transparent",
+                                        color: "var(--text-3)", cursor: "pointer",
+                                        fontFamily: "var(--font-body)",
+                                    }}>
+                                        Clear
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+
+                        {activityErrors[i] && (
+                            <div style={{ fontSize: 11, color: "var(--danger)" }}>⚠ {activityErrors[i]}</div>
                         )}
                     </div>
                 ))}
@@ -1300,6 +1379,12 @@ function GenerateTimetableModal({
                                     padding: "8px 12px", fontSize: 10, fontWeight: 700,
                                     color: "var(--text-3)", textAlign: "center",
                                     borderBottom: "1px solid var(--border)", letterSpacing: "0.06em",
+                                    width: 70,
+                                }}>DOUBLE</th>
+                                <th style={{
+                                    padding: "8px 12px", fontSize: 10, fontWeight: 700,
+                                    color: "var(--text-3)", textAlign: "center",
+                                    borderBottom: "1px solid var(--border)", letterSpacing: "0.06em",
                                     width: 120,
                                 }}>PERIODS / WEEK</th>
                             </tr>
@@ -1307,9 +1392,16 @@ function GenerateTimetableModal({
                         <tbody>
                             {classSubjects.map((cs, i) => {
                                 const freq = frequencies.find(f => f.classSubjectId === cs.id);
+                                const isDouble = freq?.forceDouble ?? false;
+                                const periods = freq?.periodsPerWeek ?? 1;
+                                // forceDouble only makes sense when periodsPerWeek >= 2
+                                const doubleAllowed = periods >= 2;
+
                                 return (
                                     <tr key={cs.id} style={{
                                         borderTop: i > 0 ? "1px solid var(--border)" : "none",
+                                        opacity: periods === 0 ? 0.45 : 1,
+                                        transition: "opacity .15s",
                                     }}>
                                         <td style={{ padding: "8px 12px", fontSize: 13, fontWeight: 500 }}>
                                             {cs.subjectName}
@@ -1320,17 +1412,50 @@ function GenerateTimetableModal({
                                         <td style={{ padding: "8px 12px", fontSize: 12, color: "var(--text-2)" }}>
                                             {cs.teacherName || <span style={{ color: "var(--text-3)" }}>Unassigned</span>}
                                         </td>
+
+                                        {/* forceDouble toggle */}
+                                        <td style={{ padding: "6px 12px", textAlign: "center" }}>
+                                            <button
+                                                onClick={() => doubleAllowed && toggleForceDouble(cs.id)}
+                                                title={
+                                                    !doubleAllowed
+                                                        ? "Set periods ≥ 2 to enable double periods"
+                                                        : isDouble
+                                                            ? "Double periods ON — pairs will be scheduled back-to-back"
+                                                            : "Click to schedule this subject in double periods"
+                                                }
+                                                style={{
+                                                    padding: "3px 10px", borderRadius: 6, fontSize: 11,
+                                                    fontWeight: isDouble ? 700 : 400,
+                                                    border: `1px solid ${isDouble ? "var(--accent)" : "var(--border)"}`,
+                                                    background: isDouble ? "var(--accent-dim)" : "var(--bg-3)",
+                                                    color: isDouble ? "var(--accent)" : "var(--text-3)",
+                                                    cursor: doubleAllowed ? "pointer" : "not-allowed",
+                                                    fontFamily: "var(--font-body)", transition: "all .1s",
+                                                    opacity: doubleAllowed ? 1 : 0.4,
+                                                }}>
+                                                {isDouble ? "On" : "Off"}
+                                            </button>
+                                        </td>
+
+                                        {/* periodsPerWeek input */}
                                         <td style={{ padding: "6px 12px", textAlign: "center" }}>
                                             <input type="number" min="0" max="20"
-                                                value={freq?.periodsPerWeek ?? 1}
-                                                onChange={e => updateFrequency(cs.id, e.target.value)}
+                                                value={periods}
+                                                onChange={e => {
+                                                    const val = parseInt(e.target.value, 10) || 0;
+                                                    // if periods drops below 2, clear forceDouble automatically
+                                                    setFrequencies(prev => prev.map(f =>
+                                                        f.classSubjectId === cs.id
+                                                            ? { ...f, periodsPerWeek: val, forceDouble: val >= 2 ? f.forceDouble : false }
+                                                            : f
+                                                    ));
+                                                }}
                                                 style={{
                                                     ...inputStyle,
                                                     width: 64, textAlign: "center",
-                                                    background: (freq?.periodsPerWeek ?? 1) === 0
-                                                        ? "var(--bg-3)" : "var(--bg-1)",
-                                                    color: (freq?.periodsPerWeek ?? 1) === 0
-                                                        ? "var(--text-3)" : "var(--text)",
+                                                    background: periods === 0 ? "var(--bg-3)" : "var(--bg-1)",
+                                                    color: periods === 0 ? "var(--text-3)" : "var(--text)",
                                                 }} />
                                         </td>
                                     </tr>
@@ -4893,11 +5018,11 @@ const TimetableGrid = ({ timetable }) => {
         });
         return map;
     })();
- 
+
     // FIX: collect ALL unique time frames across ALL days
     const timeFrames = getTimeFrames(timetable);
     if (timeFrames.length === 0) return null;
- 
+
     // FIX: key by "startTime|endTime" to avoid collisions
     const slotLookup = {};
     DAYS.forEach(day => {
@@ -4906,9 +5031,9 @@ const TimetableGrid = ({ timetable }) => {
             slotLookup[day][`${slot.startTime}|${slot.endTime}`] = slot;
         });
     });
- 
+
     const border = "1px solid var(--border)";
- 
+
     return (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             <div className="timetable-scroll" style={{
@@ -4964,7 +5089,7 @@ const TimetableGrid = ({ timetable }) => {
                                         : null;
                                     const colorIdx = label != null ? (subjectColorMap[label] ?? 0) : null;
                                     const color = colorIdx != null ? SUBJECT_COLORS[colorIdx] : null;
- 
+
                                     return (
                                         <td key={ti} style={{
                                             padding: 0,
@@ -5001,7 +5126,7 @@ const TimetableGrid = ({ timetable }) => {
                     </tbody>
                 </table>
             </div>
- 
+
             {/* Legend */}
             <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
                 {Object.entries(subjectColorMap).map(([label, colorIdx]) => {
@@ -5036,7 +5161,7 @@ function buildGridFromTimetable(timetable) {
         (timetable.schedule?.[day] || []).forEach(slot => {
             dayLookup[`${slot.startTime}|${slot.endTime}`] = slot;
         });
- 
+
         grid[day] = frames.map(tf => {
             const slot = dayLookup[`${tf.startTime}|${tf.endTime}`];
             return slot
