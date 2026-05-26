@@ -1023,14 +1023,17 @@ function GenerateTimetableModal({
 
     // ── Activities ───────────────────────────────────────────────────────────
     const [activities, setActivities] = useState([
-        { label: "Devotion", durationMinutes: 15, afterSlotNumber: 0, onlyOnDays: [] },
-        { label: "Break", durationMinutes: 15, afterSlotNumber: 3, onlyOnDays: [] },
+        { label: "Devotion", durationMinutes: 15, afterSlotNumber: 0, onlyOnDays: [], isLastOfDay: false },
+        { label: "Break", durationMinutes: 15, afterSlotNumber: 3, onlyOnDays: [], isLastOfDay: false },
     ]);
 
 
     // ── Teacher unavailability ────────────────────────────────────────────────
     // [{ teacherId: number, unavailableDays: string[] }]
     const [unavailability, setUnavailability] = useState([]);
+
+
+    const [schoolClosingTime, setSchoolClosingTime] = useState("");
 
     // Initialise frequencies whenever classSubjects changes or modal opens
     // Default 1 period per week for each subject
@@ -1064,7 +1067,7 @@ function GenerateTimetableModal({
     const addActivity = () => {
         setActivities(prev => [
             ...prev,
-            { label: "", durationMinutes: 15, afterSlotNumber: 1, onlyOnDays: [] },
+            { label: "", durationMinutes: 15, afterSlotNumber: 1, onlyOnDays: [], isLastOfDay: false },
         ]);
     };
 
@@ -1105,6 +1108,12 @@ function GenerateTimetableModal({
         }));
     };
 
+    const toggleIsLastOfDay = (i) => {
+        setActivities(prev => prev.map((a, idx) =>
+            idx === i ? { ...a, isLastOfDay: !a.isLastOfDay } : a
+        ));
+    };
+
     // ── Validation ────────────────────────────────────────────────────────────
 
     const totalPeriods = frequencies.reduce((sum, f) => sum + f.periodsPerWeek, 0);
@@ -1131,12 +1140,13 @@ function GenerateTimetableModal({
                 operatingDays,
                 slotDurationMinutes: parseInt(slotDurationMinutes, 10),
                 schoolStartTime,
+                // only send when filled in
+                ...(schoolClosingTime ? { schoolClosingTime } : {}),
                 subjectFrequencies: frequencies
                     .filter(f => f.periodsPerWeek > 0)
                     .map(f => ({
                         classSubjectId: f.classSubjectId,
                         periodsPerWeek: f.periodsPerWeek,
-                        // only include forceDouble when true — keeps payload clean
                         ...(f.forceDouble ? { forceDouble: true } : {}),
                     })),
                 activities: activities.length > 0
@@ -1144,13 +1154,15 @@ function GenerateTimetableModal({
                         label: a.label,
                         durationMinutes: a.durationMinutes,
                         afterSlotNumber: a.afterSlotNumber,
-                        // only include onlyOnDays when the admin restricted to specific days
-                        ...(a.onlyOnDays && a.onlyOnDays.length > 0 ? { onlyOnDays: a.onlyOnDays } : {}),
+                        ...(a.onlyOnDays?.length > 0 ? { onlyOnDays: a.onlyOnDays } : {}),
+                        // only send when true — omitting is equivalent to false
+                        ...(a.isLastOfDay ? { isLastOfDay: true } : {}),
                     }))
                     : undefined,
                 teacherUnavailableDays: unavailability.filter(u => u.unavailableDays.length > 0),
                 notes: notes.trim() || undefined,
             };
+
             await api.generateTimetable(classSessionId, payload);
             toast.success("Timetable generated and published successfully.");
             onGenerated();
@@ -1221,7 +1233,8 @@ function GenerateTimetableModal({
             {/* ── Timing ── */}
             {sectionLabel("SCHOOL TIMING")}
             <div style={{
-                display: "grid", gridTemplateColumns: "1fr 1fr 1fr",
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr 1fr 1fr",
                 gap: 12, marginBottom: 20,
             }}>
                 <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
@@ -1231,6 +1244,20 @@ function GenerateTimetableModal({
                     <input type="time" value={schoolStartTime}
                         onChange={e => setSchoolStartTime(e.target.value)}
                         style={{ ...inputStyle, width: "100%" }} />
+                </div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                    <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>
+                        School closing time
+                        <span style={{ fontWeight: 400, color: "var(--text-3)", marginLeft: 4 }}>(optional)</span>
+                    </label>
+                    <input type="time" value={schoolClosingTime}
+                        onChange={e => setSchoolClosingTime(e.target.value)}
+                        style={{ ...inputStyle, width: "100%" }} />
+                    {schoolClosingTime && (
+                        <span style={{ fontSize: 9, color: "var(--text-3)" }}>
+                            Slots that exceed this time will be dropped
+                        </span>
+                    )}
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
                     <label style={{ fontSize: 11, fontWeight: 500, color: "var(--text-2)" }}>
@@ -1294,7 +1321,7 @@ function GenerateTimetableModal({
                             </div>
                         </div>
 
-                        {/* Row 2: onlyOnDays — optional day restriction */}
+                        {/* Row 2: onlyOnDays */}
                         <div>
                             <div style={{
                                 fontSize: 10, color: "var(--text-3)", fontWeight: 600,
@@ -1315,8 +1342,7 @@ function GenerateTimetableModal({
                                             border: `1px solid ${selected ? "var(--accent)" : "var(--border)"}`,
                                             background: selected ? "var(--accent-dim)" : "var(--bg-3)",
                                             color: selected ? "var(--accent)" : "var(--text-3)",
-                                            cursor: "pointer", fontFamily: "var(--font-body)",
-                                            transition: "all .1s",
+                                            cursor: "pointer", fontFamily: "var(--font-body)", transition: "all .1s",
                                         }}>
                                             {day.slice(0, 3)}
                                         </button>
@@ -1328,13 +1354,49 @@ function GenerateTimetableModal({
                                     ))} style={{
                                         padding: "3px 10px", borderRadius: 6, fontSize: 11,
                                         border: "1px solid var(--border)", background: "transparent",
-                                        color: "var(--text-3)", cursor: "pointer",
-                                        fontFamily: "var(--font-body)",
+                                        color: "var(--text-3)", cursor: "pointer", fontFamily: "var(--font-body)",
                                     }}>
                                         Clear
                                     </button>
                                 )}
                             </div>
+                        </div>
+
+                        {/* Row 3: isLastOfDay */}
+                        <div style={{
+                            display: "flex", alignItems: "center", justifyContent: "space-between",
+                            padding: "8px 12px",
+                            background: a.isLastOfDay ? "var(--danger-dim)" : "var(--bg-3)",
+                            border: `1px solid ${a.isLastOfDay ? "rgba(244,63,94,0.3)" : "var(--border)"}`,
+                            borderRadius: "var(--radius)", transition: "all .15s",
+                        }}>
+                            <div>
+                                <div style={{
+                                    fontSize: 12, fontWeight: 600,
+                                    color: a.isLastOfDay ? "var(--danger)" : "var(--text-2)",
+                                }}>
+                                    Last event of the day
+                                </div>
+                                <div style={{ fontSize: 11, color: "var(--text-3)", marginTop: 2 }}>
+                                    Everything after this activity is cut off — use for early closing days
+                                    {(a.onlyOnDays || []).length > 0 && (
+                                        <span style={{ color: "var(--accent)", marginLeft: 4 }}>
+                                            ({(a.onlyOnDays).map(d => d.slice(0, 3)).join(", ")} only)
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                            <button onClick={() => toggleIsLastOfDay(i)} style={{
+                                padding: "4px 14px", borderRadius: "var(--radius)", fontSize: 12,
+                                fontWeight: 600,
+                                border: `1px solid ${a.isLastOfDay ? "var(--danger)" : "var(--border)"}`,
+                                background: a.isLastOfDay ? "var(--danger)" : "var(--bg-2)",
+                                color: a.isLastOfDay ? "#fff" : "var(--text-2)",
+                                cursor: "pointer", fontFamily: "var(--font-body)", transition: "all .15s",
+                                flexShrink: 0, marginLeft: 12,
+                            }}>
+                                {a.isLastOfDay ? "On" : "Off"}
+                            </button>
                         </div>
 
                         {activityErrors[i] && (
