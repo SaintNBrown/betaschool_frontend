@@ -1023,8 +1023,8 @@ function GenerateTimetableModal({
 
     // ── Activities ───────────────────────────────────────────────────────────
     const [activities, setActivities] = useState([
-        { label: "Devotion", durationMinutes: 15, afterSlotNumber: 0, onlyOnDays: [], isLastOfDay: false },
-        { label: "Break", durationMinutes: 15, afterSlotNumber: 3, onlyOnDays: [], isLastOfDay: false },
+        { label: "Morning Assembly", durationMinutes: 20, afterSlotNumber: 0, isLastOfDay: false, onlyOnDays: null },
+        { label: "Short Break", durationMinutes: 20, afterSlotNumber: 3, isLastOfDay: false, onlyOnDays: null },
     ]);
 
 
@@ -1067,7 +1067,7 @@ function GenerateTimetableModal({
     const addActivity = () => {
         setActivities(prev => [
             ...prev,
-            { label: "", durationMinutes: 15, afterSlotNumber: 1, onlyOnDays: [], isLastOfDay: false },
+            { label: "", durationMinutes: 15, afterSlotNumber: 1, isLastOfDay: false, onlyOnDays: null },
         ]);
     };
 
@@ -1308,12 +1308,20 @@ function GenerateTimetableModal({
                                     style={{ ...inputStyle, width: "100%" }} />
                             </div>
                             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                                <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>AFTER SLOT #</label>
-                                <input type="number" min="0" value={a.afterSlotNumber}
-                                    onChange={e => updateActivity(i, "afterSlotNumber", e.target.value)}
-                                    style={{ ...inputStyle, width: "100%" }} />
+                                <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>
+                                    AFTER SLOT #
+                                </label>
+                                <input
+                                    type="number"
+                                    min="0"
+                                    value={a.afterSlotNumber}
+                                    onChange={e => updateActivity(i, "afterSlotNumber", parseInt(e.target.value, 10) || 0)}
+                                    style={{ ...inputStyle, width: "100%" }}
+                                />
                                 <span style={{ fontSize: 9, color: "var(--text-3)" }}>
-                                    {a.afterSlotNumber === 0 ? "⬆ Before first period" : `After period ${a.afterSlotNumber}`}
+                                    {a.afterSlotNumber === 0
+                                        ? "Before the first period"
+                                        : `After period ${a.afterSlotNumber}`}
                                 </span>
                             </div>
                             <div style={{ display: "flex", alignItems: "flex-end" }}>
