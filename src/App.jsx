@@ -5066,7 +5066,6 @@ function getTimeFrames(timetable) {
 }
 
 const TimetableGrid = ({ timetable }) => {
-    const DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
     const SUBJECT_COLORS = [
         { bg: "rgba(79,142,247,0.13)", border: "rgba(79,142,247,0.35)", text: "var(--accent)" },
         { bg: "rgba(52,211,153,0.13)", border: "rgba(52,211,153,0.35)", text: "var(--accent-2)" },
@@ -5078,115 +5077,310 @@ const TimetableGrid = ({ timetable }) => {
         { bg: "rgba(34,211,238,0.13)", border: "rgba(34,211,238,0.35)", text: "#22d3ee" },
     ];
 
-    const subjectColorMap = (() => {
-        const map = {}; let idx = 0;
+    /**
+     * ===============================
+     * DYNAMIC DAYS FROM API
+     * ===============================
+     */
+    const DAYS = Object.keys(timetable?.schedule || {});
+
+    /**
+     * ===============================
+     * COLLECT ALL UNIQUE TIME FRAMES
+     * ===============================
+     */
+    const timeFrames = (() => {
+        const map = new Map();
+
         DAYS.forEach(day => {
             (timetable.schedule?.[day] || []).forEach(slot => {
-                const key = slot.subjectName || slot.activityLabel || slot.slotType;
-                if (key && !(key in map)) map[key] = idx++ % SUBJECT_COLORS.length;
+                const key = `${slot.startTime}|${slot.endTime}`;
+
+                if (!map.has(key)) {
+                    map.set(key, {
+                        startTime: slot.startTime,
+                        endTime: slot.endTime,
+                    });
+                }
             });
         });
+
+        return Array.from(map.values()).sort((a, b) =>
+            a.startTime.localeCompare(b.startTime)
+        );
+    })();
+
+    if (!timeFrames.length || !DAYS.length) return null;
+
+    /**
+     * ===============================
+     * SUBJECT COLOR MAPPING
+     * ===============================
+     */
+    const subjectColorMap = (() => {
+        const map = {};
+        let idx = 0;
+
+        DAYS.forEach(day => {
+            (timetable.schedule?.[day] || []).forEach(slot => {
+                const key =
+                    slot.subjectName ||
+                    slot.activityLabel ||
+                    slot.slotType;
+
+                if (key && !(key in map)) {
+                    map[key] = idx++ % SUBJECT_COLORS.length;
+                }
+            });
+        });
+
         return map;
     })();
 
-    // FIX: collect ALL unique time frames across ALL days
-    const timeFrames = getTimeFrames(timetable);
-    if (timeFrames.length === 0) return null;
+    /**
+     * ===============================
+     * SLOT LOOKUP
+     * ===============================
+     */
+    const slotLookup = (() => {
+        const lookup = {};
 
-    // FIX: key by "startTime|endTime" to avoid collisions
-    const slotLookup = {};
-    DAYS.forEach(day => {
-        slotLookup[day] = {};
-        (timetable.schedule?.[day] || []).forEach(slot => {
-            slotLookup[day][`${slot.startTime}|${slot.endTime}`] = slot;
+        DAYS.forEach(day => {
+            lookup[day] = {};
+
+            (timetable.schedule?.[day] || []).forEach(slot => {
+                lookup[day][`${slot.startTime}|${slot.endTime}`] = slot;
+            });
         });
-    });
 
+        return lookup;
+    })();
+
+    /**
+     * ===============================
+     * HELPERS
+     * ===============================
+     */
     const border = "1px solid var(--border)";
 
+    const fmtTime = (time) => {
+        if (!time) return "";
+
+        const [hour, minute] = time.split(":");
+        const h = Number(hour);
+
+        const suffix = h >= 12 ? "PM" : "AM";
+        const displayHour = h % 12 || 12;
+
+        return `${displayHour}:${minute} ${suffix}`;
+    };
+
     return (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-            <div className="timetable-scroll" style={{
-                overflowX: "auto", WebkitOverflowScrolling: "touch",
-                borderRadius: "var(--radius)", border: "1px solid var(--border-strong)",
-            }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", minWidth: 480 }}>
+        <div
+            style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 10,
+            }}
+        >
+            <div
+                className="timetable-scroll"
+                style={{
+                    overflowX: "auto",
+                    WebkitOverflowScrolling: "touch",
+                    borderRadius: "var(--radius)",
+                    border: "1px solid var(--border-strong)",
+                    background: "var(--bg-1)",
+                }}
+            >
+                <table
+                    style={{
+                        width: "100%",
+                        borderCollapse: "collapse",
+                        minWidth: 720,
+                    }}
+                >
                     <colgroup>
-                        <col style={{ width: 56 }} />
-                        {timeFrames.map((_, i) => <col key={i} />)}
+                        <col style={{ width: 70 }} />
+
+                        {timeFrames.map((_, i) => (
+                            <col key={i} />
+                        ))}
                     </colgroup>
+
+                    {/* ================= HEADER ================= */}
                     <thead>
                         <tr>
-                            <th style={{
-                                padding: "8px 10px", fontSize: 10, fontWeight: 700,
-                                color: "var(--text-3)", background: "var(--bg-2)",
-                                borderBottom: border, borderRight: border,
-                                textAlign: "left", whiteSpace: "nowrap", letterSpacing: "0.06em",
-                            }}>DAY</th>
-                            {timeFrames.map((tf, i) => (
-                                <th key={i} style={{
-                                    padding: "8px 6px", fontSize: 10, fontWeight: 600,
-                                    color: "var(--text-2)", background: "var(--bg-2)",
+                            <th
+                                style={{
+                                    padding: "10px 12px",
+                                    fontSize: 10,
+                                    fontWeight: 700,
+                                    color: "var(--text-3)",
+                                    background: "var(--bg-2)",
                                     borderBottom: border,
-                                    borderRight: i < timeFrames.length - 1 ? border : "none",
-                                    textAlign: "center", whiteSpace: "nowrap",
-                                }}>
-                                    <div style={{ fontWeight: 700 }}>{fmtTime(tf.startTime)}</div>
-                                    <div style={{ fontSize: 9, color: "var(--text-3)", marginTop: 2 }}>
+                                    borderRight: border,
+                                    textAlign: "left",
+                                    whiteSpace: "nowrap",
+                                    letterSpacing: "0.08em",
+                                    position: "sticky",
+                                    left: 0,
+                                    zIndex: 3,
+                                }}
+                            >
+                                DAY
+                            </th>
+
+                            {timeFrames.map((tf, i) => (
+                                <th
+                                    key={i}
+                                    style={{
+                                        padding: "10px 8px",
+                                        fontSize: 10,
+                                        fontWeight: 600,
+                                        color: "var(--text-2)",
+                                        background: "var(--bg-2)",
+                                        borderBottom: border,
+                                        borderRight:
+                                            i < timeFrames.length - 1
+                                                ? border
+                                                : "none",
+                                        textAlign: "center",
+                                        whiteSpace: "nowrap",
+                                        minWidth: 110,
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            fontWeight: 700,
+                                            fontSize: 11,
+                                        }}
+                                    >
+                                        {fmtTime(tf.startTime)}
+                                    </div>
+
+                                    <div
+                                        style={{
+                                            fontSize: 9,
+                                            color: "var(--text-3)",
+                                            marginTop: 3,
+                                        }}
+                                    >
                                         – {fmtTime(tf.endTime)}
                                     </div>
                                 </th>
                             ))}
                         </tr>
                     </thead>
+
+                    {/* ================= BODY ================= */}
                     <tbody>
-                        {DAYS.map((day, di) => (
+                        {DAYS.map((day, rowIndex) => (
                             <tr key={day}>
-                                <td style={{
-                                    padding: "10px 10px", fontSize: 10, fontWeight: 700,
-                                    letterSpacing: "0.06em", color: "var(--text-2)",
-                                    background: "var(--bg-2)", borderRight: border,
-                                    borderTop: di > 0 ? border : "none",
-                                    whiteSpace: "nowrap", verticalAlign: "middle",
-                                }}>
+                                {/* DAY COLUMN */}
+                                <td
+                                    style={{
+                                        padding: "12px 10px",
+                                        fontSize: 10,
+                                        fontWeight: 700,
+                                        letterSpacing: "0.08em",
+                                        color: "var(--text-2)",
+                                        background: "var(--bg-2)",
+                                        borderRight: border,
+                                        borderTop:
+                                            rowIndex > 0 ? border : "none",
+                                        whiteSpace: "nowrap",
+                                        verticalAlign: "middle",
+                                        position: "sticky",
+                                        left: 0,
+                                        zIndex: 2,
+                                    }}
+                                >
                                     {day.slice(0, 3)}
                                 </td>
-                                {timeFrames.map((tf, ti) => {
-                                    // FIX: look up by composite key
-                                    const slot = slotLookup[day]?.[`${tf.startTime}|${tf.endTime}`];
+
+                                {/* CELLS */}
+                                {timeFrames.map((tf, colIndex) => {
+                                    const slot =
+                                        slotLookup[day]?.[
+                                            `${tf.startTime}|${tf.endTime}`
+                                        ];
+
                                     const label = slot
-                                        ? (slot.subjectName || slot.activityLabel || slot.slotType || "")
+                                        ? slot.subjectName ||
+                                          slot.activityLabel ||
+                                          slot.slotType ||
+                                          ""
                                         : null;
-                                    const colorIdx = label != null ? (subjectColorMap[label] ?? 0) : null;
-                                    const color = colorIdx != null ? SUBJECT_COLORS[colorIdx] : null;
+
+                                    const colorIdx =
+                                        label != null
+                                            ? subjectColorMap[label] ?? 0
+                                            : null;
+
+                                    const color =
+                                        colorIdx != null
+                                            ? SUBJECT_COLORS[colorIdx]
+                                            : null;
 
                                     return (
-                                        <td key={ti} style={{
-                                            padding: 0,
-                                            borderRight: ti < timeFrames.length - 1 ? border : "none",
-                                            borderTop: di > 0 ? border : "none",
-                                            background: color ? color.bg : "var(--bg-1)",
-                                            minWidth: 80,
-                                        }}>
-                                            {label != null ? (
-                                                <div style={{
-                                                    display: "flex", alignItems: "center",
-                                                    justifyContent: "center", minHeight: 52,
-                                                    padding: "8px 6px",
-                                                    borderLeft: `3px solid ${color.border}`,
-                                                    height: "100%",
-                                                }}>
-                                                    <div style={{
-                                                        fontSize: 11, fontWeight: 700,
-                                                        color: color.text, textAlign: "center",
-                                                        lineHeight: 1.3, fontFamily: "var(--font-head)",
-                                                        wordBreak: "break-word",
-                                                    }}>
+                                        <td
+                                            key={colIndex}
+                                            style={{
+                                                padding: 0,
+                                                borderRight:
+                                                    colIndex <
+                                                    timeFrames.length - 1
+                                                        ? border
+                                                        : "none",
+                                                borderTop:
+                                                    rowIndex > 0
+                                                        ? border
+                                                        : "none",
+                                                background: color
+                                                    ? color.bg
+                                                    : "var(--bg-1)",
+                                                minWidth: 110,
+                                                height: 70,
+                                                transition:
+                                                    "background .2s ease",
+                                            }}
+                                        >
+                                            {label ? (
+                                                <div
+                                                    style={{
+                                                        display: "flex",
+                                                        alignItems: "center",
+                                                        justifyContent:
+                                                            "center",
+                                                        minHeight: 70,
+                                                        padding: "10px 8px",
+                                                        borderLeft: `4px solid ${color.border}`,
+                                                        height: "100%",
+                                                    }}
+                                                >
+                                                    <div
+                                                        style={{
+                                                            fontSize: 11,
+                                                            fontWeight: 700,
+                                                            color: color.text,
+                                                            textAlign: "center",
+                                                            lineHeight: 1.35,
+                                                            fontFamily:
+                                                                "var(--font-head)",
+                                                            wordBreak:
+                                                                "break-word",
+                                                        }}
+                                                    >
                                                         {label}
                                                     </div>
                                                 </div>
                                             ) : (
-                                                <div style={{ minHeight: 52 }} />
+                                                <div
+                                                    style={{
+                                                        minHeight: 70,
+                                                    }}
+                                                />
                                             )}
                                         </td>
                                     );
@@ -5197,22 +5391,50 @@ const TimetableGrid = ({ timetable }) => {
                 </table>
             </div>
 
-            {/* Legend */}
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
-                {Object.entries(subjectColorMap).map(([label, colorIdx]) => {
-                    const color = SUBJECT_COLORS[colorIdx];
-                    return (
-                        <div key={label} style={{
-                            display: "flex", alignItems: "center", gap: 5,
-                            padding: "3px 10px", background: color.bg,
-                            border: `1px solid ${color.border}`,
-                            borderRadius: 99, fontSize: 11, fontWeight: 600, color: color.text,
-                        }}>
-                            <div style={{ width: 5, height: 5, borderRadius: "50%", background: color.text, flexShrink: 0 }} />
-                            {label}
-                        </div>
-                    );
-                })}
+            {/* ================= LEGEND ================= */}
+            <div
+                style={{
+                    display: "flex",
+                    flexWrap: "wrap",
+                    gap: 8,
+                    marginTop: 4,
+                }}
+            >
+                {Object.entries(subjectColorMap).map(
+                    ([label, colorIdx]) => {
+                        const color = SUBJECT_COLORS[colorIdx];
+
+                        return (
+                            <div
+                                key={label}
+                                style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 6,
+                                    padding: "5px 12px",
+                                    background: color.bg,
+                                    border: `1px solid ${color.border}`,
+                                    borderRadius: 999,
+                                    fontSize: 11,
+                                    fontWeight: 600,
+                                    color: color.text,
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        width: 6,
+                                        height: 6,
+                                        borderRadius: "50%",
+                                        background: color.text,
+                                        flexShrink: 0,
+                                    }}
+                                />
+
+                                {label}
+                            </div>
+                        );
+                    }
+                )}
             </div>
         </div>
     );
