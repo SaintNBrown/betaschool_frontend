@@ -1121,6 +1121,7 @@ function GenerateTimetableModal({
             idx === i ? { ...u, teacherId: parseInt(teacherId, 10) } : u
         ));
     };
+
     const toggleUnavailDay = (i, day) => {
         setUnavailability(prev => prev.map((u, idx) => {
             if (idx !== i) return u;
@@ -1130,9 +1131,6 @@ function GenerateTimetableModal({
             return { ...u, unavailableDays: days };
         }));
     };
-
-    // ── Validation ────────────────────────────────────────────────────────────
-
     const totalPeriods = frequencies.reduce((sum, f) => sum + f.periodsPerWeek, 0);
     
     const globalActivityErrors = globalActivities.map(a => {
