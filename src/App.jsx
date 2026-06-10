@@ -1002,11 +1002,6 @@ const fmtTime = (t) => {
 const ALL_DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
 
 // ─────────────────────────────────────────────
-// GenerateTimetableModal COMPONENT
-// Fully integrated with backend GenerateTimetableCommand
-// ─────────────────────────────────────────────
-
-const ALL_DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
 
 function GenerateTimetableModal({
     open, onClose, classSessionId, classSubjects, teachers, onGenerated,
