@@ -1001,6 +1001,13 @@ const fmtTime = (t) => {
 
 const ALL_DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
 
+// ─────────────────────────────────────────────
+// GenerateTimetableModal COMPONENT
+// Fully integrated with backend GenerateTimetableCommand
+// ─────────────────────────────────────────────
+
+const ALL_DAYS = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"];
+
 function GenerateTimetableModal({
     open, onClose, classSessionId, classSubjects, teachers, onGenerated,
 }) {
@@ -1022,8 +1029,8 @@ function GenerateTimetableModal({
 
     // ── GLOBAL Activities (appear on EVERY day at same position) ─────────────
     const [globalActivities, setGlobalActivities] = useState([
-        { label: "Morning Assembly", afterSlotNumber: 0, durationSlots: 0.5 },
-        { label: "Short Break", afterSlotNumber: 4, durationSlots: 0.5 },
+        { label: "Morning Assembly", afterSlotNumber: 0, durationMinutes: 15 },
+        { label: "Short Break", afterSlotNumber: 4, durationMinutes: 20 },
     ]);
 
     // ── DAY-SPECIFIC Activities (replace subject slots on specific days) ─────
@@ -1066,7 +1073,7 @@ function GenerateTimetableModal({
     const addGlobalActivity = () => {
         setGlobalActivities(prev => [
             ...prev,
-            { label: "", afterSlotNumber: 1, durationSlots: 0.5 },
+            { label: "", afterSlotNumber: 1, durationMinutes: 20 },
         ]);
     };
 
@@ -1082,7 +1089,7 @@ function GenerateTimetableModal({
     const addDaySpecificActivity = () => {
         setDaySpecificActivities(prev => [
             ...prev,
-            { label: "", onlyOnDays: [], afterSlotNumber: 1, replacesSlots: 1, isLastOfDay: false },
+            { label: "", onlyOnDays: [], afterSlotNumber: 1, periodsReplaced: 1, isLastOfDay: false },
         ]);
     };
 
@@ -1131,18 +1138,19 @@ function GenerateTimetableModal({
             return { ...u, unavailableDays: days };
         }));
     };
+    
     const totalPeriods = frequencies.reduce((sum, f) => sum + f.periodsPerWeek, 0);
     
     const globalActivityErrors = globalActivities.map(a => {
         if (!a.label.trim()) return "Label required";
-        if (a.durationSlots < 0.5) return "Duration must be ≥ 0.5 slots";
+        if (a.durationMinutes < 5) return "Duration must be at least 5 minutes";
         if (a.afterSlotNumber < 0) return "After slot must be 0 or higher";
         return null;
     });
     
     const daySpecificErrors = daySpecificActivities.map(a => {
         if (!a.label.trim()) return "Label required";
-        if (a.replacesSlots < 1) return "Must replace at least 1 slot";
+        if (a.periodsReplaced < 1) return "Must replace at least 1 slot";
         if (a.afterSlotNumber < 0) return "After slot must be 0 or higher";
         if (a.onlyOnDays.length === 0) return "Select at least one day";
         return null;
@@ -1162,11 +1170,49 @@ function GenerateTimetableModal({
         if (hasErrors) return;
         setGenerating(true);
         try {
+            // Build activities array combining global and day-specific
+            const activities = [];
+            
+            // Add global activities (isDaySpecific = false, isLast = false)
+            globalActivities.forEach(a => {
+                if (a.label.trim()) {
+                    activities.push({
+                        label: a.label.trim(),
+                        durationMinutes: a.durationMinutes,
+                        afterSlotNumber: a.afterSlotNumber,
+                        periodsReplaced: null,
+                        isLastOfDay: false,
+                        onlyOnDays: null,
+                    });
+                }
+            });
+            
+            // Add day-specific activities
+            daySpecificActivities.forEach(a => {
+                if (a.label.trim() && a.onlyOnDays.length > 0) {
+                    activities.push({
+                        label: a.label.trim(),
+                        durationMinutes: null,
+                        afterSlotNumber: a.afterSlotNumber,
+                        periodsReplaced: a.periodsReplaced,
+                        isLastOfDay: a.isLastOfDay,
+                        onlyOnDays: a.onlyOnDays,
+                    });
+                }
+            });
+            
+            // Build teacherUnavailableDays array
+            const teacherUnavailableDays = unavailability
+                .filter(u => u.unavailableDays.length > 0)
+                .map(u => ({
+                    teacherId: u.teacherId,
+                    unavailableDays: u.unavailableDays,
+                }));
+            
             const payload = {
                 operatingDays,
                 slotDurationMinutes: parseInt(slotDurationMinutes, 10),
                 schoolStartTime,
-                ...(schoolClosingTime ? { schoolClosingTime } : {}),
                 subjectFrequencies: frequencies
                     .filter(f => f.periodsPerWeek > 0)
                     .map(f => ({
@@ -1174,26 +1220,16 @@ function GenerateTimetableModal({
                         periodsPerWeek: f.periodsPerWeek,
                         ...(f.forceDouble ? { forceDouble: true } : {}),
                     })),
-                globalActivities: globalActivities.length > 0
-                    ? globalActivities.map(a => ({
-                        label: a.label,
-                        afterSlotNumber: a.afterSlotNumber,
-                        durationSlots: a.durationSlots,
-                    }))
-                    : undefined,
-                daySpecificActivities: daySpecificActivities.length > 0
-                    ? daySpecificActivities.map(a => ({
-                        label: a.label,
-                        onlyOnDays: a.onlyOnDays,
-                        afterSlotNumber: a.afterSlotNumber,
-                        replacesSlots: a.replacesSlots,
-                        ...(a.isLastOfDay ? { isLastOfDay: true } : {}),
-                    }))
-                    : undefined,
-                teacherUnavailableDays: unavailability.filter(u => u.unavailableDays.length > 0),
+                activities: activities.length > 0 ? activities : undefined,
+                teacherUnavailableDays: teacherUnavailableDays.length > 0 ? teacherUnavailableDays : undefined,
                 notes: notes.trim() || undefined,
             };
-
+            
+            // Add schoolClosingTime only if provided
+            if (schoolClosingTime) {
+                payload.schoolClosingTime = schoolClosingTime;
+            }
+            
             await api.generateTimetable(classSessionId, payload);
             toast.success("Timetable generated and published successfully.");
             onGenerated();
@@ -1235,7 +1271,7 @@ function GenerateTimetableModal({
                 consecutive period limits, and all activity placements. It publishes immediately on success.
                 <br />
                 <strong>Global activities</strong> appear at the SAME position every day (e.g. Break always after slot 4).
-                <strong> Day-specific activities</strong> REPLACE subject slots on specific days (e.g. Sports replaces 2 slots on Thursday).
+                <strong> Day-specific activities</strong> REPLACE subject slots on specific days (e.g. Sports replaces 2 periods on Thursday).
             </div>
 
             {/* ── Operating days ── */}
@@ -1312,7 +1348,7 @@ function GenerateTimetableModal({
                 </div>
             </div>
 
-            {/* ── GLOBAL ACTIVITIES (same position every day) ── */}
+            {/* ── GLOBAL ACTIVITIES ── */}
             {sectionLabel("GLOBAL ACTIVITIES (same position every day)")}
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 6 }}>
                 {globalActivities.map((a, i) => (
@@ -1349,13 +1385,13 @@ function GenerateTimetableModal({
                             </div>
                             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                 <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>
-                                    DURATION (slots)
+                                    DURATION (minutes)
                                 </label>
-                                <input type="number" step="0.5" min="0.5" value={a.durationSlots}
-                                    onChange={e => updateGlobalActivity(i, "durationSlots", e.target.value)}
+                                <input type="number" step="5" min="5" value={a.durationMinutes}
+                                    onChange={e => updateGlobalActivity(i, "durationMinutes", e.target.value)}
                                     style={{ ...inputStyle, width: "100%" }} />
                                 <span style={{ fontSize: 9, color: "var(--text-3)" }}>
-                                    {a.durationSlots * slotDurationMinutes} min
+                                    {a.durationMinutes} min
                                 </span>
                             </div>
                             <div style={{ display: "flex", alignItems: "flex-end" }}>
@@ -1375,7 +1411,7 @@ function GenerateTimetableModal({
                 </span>
             </div>
 
-            {/* ── DAY-SPECIFIC ACTIVITIES (replace slots on specific days) ── */}
+            {/* ── DAY-SPECIFIC ACTIVITIES ── */}
             {sectionLabel("DAY-SPECIFIC ACTIVITIES (replace subject slots)")}
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 6 }}>
                 {daySpecificActivities.map((a, i) => (
@@ -1385,7 +1421,6 @@ function GenerateTimetableModal({
                         border: `1px solid ${daySpecificErrors[i] ? "rgba(244,63,94,.4)" : "var(--border)"}`,
                         display: "flex", flexDirection: "column", gap: 10,
                     }}>
-                        {/* Row 1: label | after slot | replaces slots | remove */}
                         <div style={{
                             display: "grid",
                             gridTemplateColumns: "1.6fr 1fr 1fr auto",
@@ -1408,13 +1443,13 @@ function GenerateTimetableModal({
                             </div>
                             <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                                 <label style={{ fontSize: 10, color: "var(--text-3)", fontWeight: 600 }}>
-                                    REPLACES SLOTS
+                                    REPLACES PERIODS
                                 </label>
-                                <input type="number" min="1" step="1" value={a.replacesSlots}
-                                    onChange={e => updateDaySpecificActivity(i, "replacesSlots", e.target.value)}
+                                <input type="number" min="1" step="1" value={a.periodsReplaced}
+                                    onChange={e => updateDaySpecificActivity(i, "periodsReplaced", e.target.value)}
                                     style={{ ...inputStyle, width: "100%" }} />
                                 <span style={{ fontSize: 9, color: "var(--text-3)" }}>
-                                    {a.replacesSlots * slotDurationMinutes} minutes
+                                    {a.periodsReplaced * slotDurationMinutes} minutes
                                 </span>
                             </div>
                             <div style={{ display: "flex", alignItems: "flex-end" }}>
@@ -1422,7 +1457,7 @@ function GenerateTimetableModal({
                             </div>
                         </div>
 
-                        {/* Row 2: Days selector */}
+                        {/* Days selector */}
                         <div>
                             <div style={{
                                 fontSize: 10, color: "var(--text-3)", fontWeight: 600,
@@ -1449,7 +1484,7 @@ function GenerateTimetableModal({
                             </div>
                         </div>
 
-                        {/* Row 3: isLastOfDay toggle */}
+                        {/* isLastOfDay toggle */}
                         <div style={{
                             display: "flex", alignItems: "center", justifyContent: "space-between",
                             padding: "8px 12px",
@@ -1493,7 +1528,7 @@ function GenerateTimetableModal({
                 </span>
             </div>
 
-            {/* ── Subject frequencies (unchanged) ── */}
+            {/* ── Subject frequencies ── */}
             {sectionLabel(`SUBJECT PERIODS PER WEEK  ·  Total: ${totalPeriods}`)}
             {classSubjects.length === 0 ? (
                 <div style={{ fontSize: 13, color: "var(--text-3)", marginBottom: 20 }}>
@@ -1565,7 +1600,7 @@ function GenerateTimetableModal({
                 </div>
             )}
 
-            {/* ── Teacher unavailability (unchanged) ── */}
+            {/* ── Teacher unavailability ── */}
             {sectionLabel("TEACHER UNAVAILABILITY (optional)")}
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 8 }}>
                 {unavailability.map((u, i) => {
