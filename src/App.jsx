@@ -4504,7 +4504,7 @@ function ImportScoresModal({ open, onClose, exam, scoreType, effectiveTestMax, e
         try {
             const r = scoreType === "CA"
                 ? await api.importCaScores(exam.id, file)
-                : await api.importScores(exam.id, file);
+                : await api.importScores(exam.id, scoreType, file);
             setResult(r.data ?? r);
             toast.success("Import complete");
             if (onImported) onImported();
