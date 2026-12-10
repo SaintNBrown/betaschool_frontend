@@ -6271,15 +6271,32 @@ function TeacherResultsPage({ user }) {
     const [loadingTerms, setLoadingTerms] = useState(false);
     const [loadingStudents, setLoadingStudents] = useState(false);
     const [showImportScores, setShowImportScores] = useState(null);
+    const [teacherSubjects, setTeacherSubjects] = useState([]);
     const toast = useToast();
 
     useEffect(() => {
-        Promise.all([api.getCurrentSession(), api.getScoreConfig().catch(() => ({ data: { caWeight: 40, examWeight: 60 } }))]).then(([sessRes, cfgRes]) => {
-            const sess = sessRes.data; setCurrentSession(sess);
-            if (cfgRes.data) setScoreConfig(cfgRes.data);
-            if (!sess?.id) return { data: [] };
-            return api.getTeacherClasses(user.profileId, sess.id);
-        }).then(r => { if (r?.data) setTeacherClasses(r.data); }).catch(() => { });
+        const load = async () => {
+            try {
+                const [sessRes, cfgRes] = await Promise.all([
+                    api.getCurrentSession(),
+                    api.getScoreConfig().catch(() => ({ data: { caWeight: 40, examWeight: 60 } })),
+                ]);
+                const sess = sessRes.data;
+                setCurrentSession(sess);
+                if (cfgRes.data) setScoreConfig(cfgRes.data);
+                if (!sess?.id) return;
+
+                const [cls, subj] = await Promise.all([
+                    api.getTeacherClasses(user.profileId, sess.id),
+                    api.getTeacherSubjects(user.profileId, sess.id),
+                ]);
+                setTeacherClasses(cls.data || []);
+                setTeacherSubjects(subj.data || []);
+            } catch (e) {
+                toast.error(e.message || "Failed to load your classes");
+            }
+        };
+        load();
     }, []);
 
     const effectiveTestMax = (exam) => exam?.testMaxScore ?? scoreConfig.caWeight ?? 40;
@@ -6297,9 +6314,10 @@ function TeacherResultsPage({ user }) {
 
     const handleSelectTerm = async (termId) => {
         setSelectedTerm(termId);
-        if (!termId) return;
+        if (!termId) { setExams([]); return; }
         const r = await api.getExaminationsByTerm(termId).catch(() => ({ data: [] }));
-        setExams(r.data || []);
+        const mine = new Set(teacherSubjects.map(s => s.classSubjectId));
+        setExams((r.data || []).filter(e => mine.has(e.classSubjectId)));
     };
 
     const handleOpenBulk = async (exam) => {
