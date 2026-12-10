@@ -882,6 +882,9 @@ const gradeScore = (score) => {
     return "F";
 };
 
+// 12.00 → "12", 12.50 → "12.5", 12.25 → "12.25"
+const fmtScore = (n) => (n == null || n === "" ? "—" : String(+Number(n).toFixed(2)));
+
 const ModalLoader = ({ rows = 4, showLabel = true }) => (
     <div style={{ display: "flex", flexDirection: "column", gap: 10, padding: "8px 0" }}>
         {showLabel && (
@@ -1784,11 +1787,20 @@ async function exportReportCardPDF({ reportCard, schoolName }) {
     const pageWidth = doc.internal.pageSize.getWidth();
     const subtitle = `Student: ${reportCard.studentName} | Class: ${reportCard.className} | ${reportCard.sessionName} — Term ${reportCard.termNumber} | Generated: ${new Date().toLocaleDateString()}`;
     const startY = pdfHeader(doc, { schoolName, title: "Student Report Card", subtitle, pageWidth });
-    doc.autoTable({ head: [["Subject", "CA Score", "Exam Score", "Total", "Grade"]], body: (reportCard.entries || []).map(e => [e.subjectName || "—", e.testScore != null
-                                                                                                                                                          ? `${parseInt(e.testScore, 10)} / ${parseInt(e.testMaxScore ?? 40, 10)}`
-                                                                                                                                                          : "—", e.examScore != null
-                                                                                                                                                                     ? `${parseInt(e.examScore, 10)} / ${parseInt(e.examMaxScore ?? 60, 10)}`
-                                                                                                                                                                     : "—", e.combinedScore != null ? String(e.combinedScore) : "—", e.grade || "—"]), startY, styles: { font: "times", fontSize: 10, cellPadding: 4, textColor: [15, 15, 15], lineColor: [110, 110, 110], lineWidth: 0.3 }, headStyles: { font: "times", fontStyle: "bold", fontSize: 10, fillColor: [20, 30, 48], textColor: [255, 255, 255], lineColor: [20, 30, 48], lineWidth: 0.3 }, columnStyles: { 0: { font: "times", fontStyle: "bold", textColor: [10, 10, 10] }, 2: { halign: "center" }, 3: { halign: "center" }, 4: { halign: "center", fontStyle: "bold", textColor: [10, 10, 10] }, 5: { halign: "center", fontStyle: "bold", textColor: [10, 10, 10] } }, alternateRowStyles: { fillColor: [238, 243, 250], textColor: [15, 15, 15] }, bodyStyles: { fillColor: [255, 255, 255], textColor: [15, 15, 15] }, foot: [[{ content: `Position in Class: #${reportCard.position ?? "—"}`, colSpan: 2, styles: { font: "times", fontStyle: "bold", fillColor: [20, 30, 48], textColor: [255, 255, 255], fontSize: 10 } }, { content: `Total Score: ${reportCard.totalScore?.toFixed(1) ?? "—"}`, colSpan: 2, styles: { font: "times", fontStyle: "bold", fillColor: [20, 30, 48], textColor: [255, 255, 255], fontSize: 10, halign: "center" } }, { content: `Average: ${reportCard.averageScore?.toFixed(1) ?? "—"}%`, colSpan: 2, styles: { font: "times", fontStyle: "bold", fillColor: [20, 30, 48], textColor: [255, 255, 255], fontSize: 10, halign: "center" } }]], footStyles: { font: "times", fontSize: 10, textColor: [255, 255, 255], fillColor: [20, 30, 48], lineColor: [20, 30, 48], lineWidth: 0.3 }, showFoot: "lastPage", margin: { left: 14, right: 14 } });
+    doc.autoTable({ head: [["Subject", "CA Score", "Exam Score", "Total", "Grade"]], body: (reportCard.entries || []).map(e => [
+                                                                                         e.subjectName || "—",
+                                                                                         e.testScore != null ? `${fmtScore(e.testScore)} / ${fmtScore(e.testMaxScore ?? 40)}` : "—",
+                                                                                         e.examScore != null ? `${fmtScore(e.examScore)} / ${fmtScore(e.examMaxScore ?? 60)}` : "—",
+                                                                                         fmtScore(e.combinedScore),
+                                                                                         e.grade || "—",
+                                                                                     ]), startY, styles: { font: "times", fontSize: 10, cellPadding: 4, textColor: [15, 15, 15], lineColor: [110, 110, 110], lineWidth: 0.3 }, headStyles: { font: "times", fontStyle: "bold", fontSize: 10, fillColor: [20, 30, 48], textColor: [255, 255, 255], lineColor: [20, 30, 48], lineWidth: 0.3 },
+                                                                                 columnStyles: {
+                                                                                     0: { font: "times", fontStyle: "bold", textColor: [10, 10, 10] },
+                                                                                     1: { halign: "center" },
+                                                                                     2: { halign: "center" },
+                                                                                     3: { halign: "center", fontStyle: "bold", textColor: [10, 10, 10] },
+                                                                                     4: { halign: "center", fontStyle: "bold", textColor: [10, 10, 10] },
+                                                                                 }, alternateRowStyles: { fillColor: [238, 243, 250], textColor: [15, 15, 15] }, bodyStyles: { fillColor: [255, 255, 255], textColor: [15, 15, 15] }, foot: [[{ content: `Position in Class: #${reportCard.position ?? "—"}`, colSpan: 2, styles: { font: "times", fontStyle: "bold", fillColor: [20, 30, 48], textColor: [255, 255, 255], fontSize: 10 } }, { content: `Total Score: ${reportCard.totalScore?.toFixed(1) ?? "—"}`, colSpan: 2, styles: { font: "times", fontStyle: "bold", fillColor: [20, 30, 48], textColor: [255, 255, 255], fontSize: 10, halign: "center" } }, { content: `Average: ${reportCard.averageScore?.toFixed(1) ?? "—"}%`, colSpan: 2, styles: { font: "times", fontStyle: "bold", fillColor: [20, 30, 48], textColor: [255, 255, 255], fontSize: 10, halign: "center" } }]], footStyles: { font: "times", fontSize: 10, textColor: [255, 255, 255], fillColor: [20, 30, 48], lineColor: [20, 30, 48], lineWidth: 0.3 }, showFoot: "lastPage", margin: { left: 14, right: 14 } });
     doc.save(`ReportCard_${reportCard.studentName}_Term${reportCard.termNumber}.pdf`.replace(/\s+/g, "_"));
 }
 
@@ -6716,20 +6728,19 @@ function StudentReportCard({ user }) {
                         <Table
                             columns={[
                                 { label: "Subject", render: r => <span style={{ fontWeight: 600 }}>{r.subjectName}</span> },
-                                { label: "Teacher", key: "teacherName" },
                                 {
                                     label: "CA Score", render: r => r.testScore != null
-                                        ? <span>{r.testScore}<span style={{ fontSize: 11, color: "var(--text-3)" }}>/{r.testMaxScore ?? 40}</span></span>
+                                        ? <span>{fmtScore(r.testScore)}<span style={{ fontSize: 11, color: "var(--text-3)" }}>/{fmtScore(r.testMaxScore ?? 40)}</span></span>
                                         : <span style={{ color: "var(--text-3)" }}>—</span>
                                 },
                                 {
                                     label: "Exam Score", render: r => r.examScore != null
-                                        ? <span>{r.examScore}<span style={{ fontSize: 11, color: "var(--text-3)" }}>/{r.examMaxScore ?? 60}</span></span>
+                                        ? <span>{fmtScore(r.examScore)}<span style={{ fontSize: 11, color: "var(--text-3)" }}>/{fmtScore(r.examMaxScore ?? 60)}</span></span>
                                         : <span style={{ color: "var(--text-3)" }}>—</span>
                                 },
                                 {
                                     label: "Total", render: r => r.combinedScore != null
-                                        ? <span style={{ fontWeight: 700 }}>{r.combinedScore}</span>
+                                        ? <span style={{ fontWeight: 700 }}>{fmtScore(r.combinedScore)}</span>
                                         : <span style={{ color: "var(--text-3)" }}>—</span>
                                 },
                                 { label: "Grade", render: r => r.grade ? <Badge color={gradeColor(r.grade)}>{r.grade}</Badge> : <span style={{ color: "var(--text-3)" }}>—</span> },
