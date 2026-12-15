@@ -4714,388 +4714,2590 @@ function ImportScoresModal({ open, onClose, exam, scoreType, effectiveTestMax, e
     );
 }
 
+
+/* =========================================================
+   EXAMINATION SPREADSHEET HELPERS
+   Place immediately above ExaminationsPage.
+   ========================================================= */
+
+const getNormalizedEmail = (email) =>
+    String(email || "").trim().toLowerCase();
+
+const parseScoreSpreadsheet = (
+    workbook,
+    enrolledStudents,
+    caWeight,
+    examWeight
+) => {
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+
+    if (!sheet) {
+        throw new Error("The spreadsheet is empty.");
+    }
+
+    const rows = XLSX.utils.sheet_to_json(sheet, {
+        header: 1,
+        defval: "",
+        raw: true,
+    });
+
+    if (rows.length < 2) {
+        throw new Error("The spreadsheet contains no student scores.");
+    }
+
+    const headers = rows[0].map(h => String(h ?? "").trim());
+
+    const emailIndex = headers.findIndex(
+        h => /^student\s*email$/i.test(h)
+    );
+
+    if (emailIndex === -1) {
+        throw new Error('Missing required "Student Email" column.');
+    }
+
+    const caColumns = [];
+    let examColumn = null;
+
+    headers.forEach((header, index) => {
+        const match = header.match(
+            /^(.+?)\s*\/\s*(\d+(?:\.\d+)?)$/
+        );
+
+        if (!match) return;
+
+        const name = match[1].trim();
+        const maxScore = Number(match[2]);
+
+        if (!Number.isFinite(maxScore) || maxScore <= 0) {
+            throw new Error(`Invalid maximum score in "${header}".`);
+        }
+
+        if (/^exam$/i.test(name)) {
+            if (examColumn) {
+                throw new Error("Only one Exam column is allowed.");
+            }
+
+            examColumn = { index, name, maxScore };
+        } else {
+            caColumns.push({ index, name, maxScore });
+        }
+    });
+
+    if (!caColumns.length) {
+        throw new Error("At least one CA assessment column is required.");
+    }
+
+    if (!examColumn) {
+        throw new Error('Missing examination column. Expected "Exam /60".');
+    }
+
+    const totalCAMax = caColumns.reduce(
+        (total, col) => total + col.maxScore,
+        0
+    );
+
+    if (!Number.isFinite(totalCAMax) || totalCAMax <= 0) {
+        throw new Error("Invalid total CA assessment score.");
+    }
+
+    const studentMap = new Map();
+
+    enrolledStudents.forEach(student => {
+        const email = getNormalizedEmail(student.email);
+
+        if (!email) {
+            throw new Error(
+                `An enrolled student has no email address (student ID: ${student.id}).`
+            );
+        }
+
+        if (studentMap.has(email)) {
+            throw new Error(`Duplicate enrolled student email: ${email}`);
+        }
+
+        studentMap.set(email, student);
+    });
+
+    const seenEmails = new Set();
+    const results = [];
+
+    rows.slice(1).forEach((row, index) => {
+        const rowNumber = index + 2;
+
+        const email = getNormalizedEmail(row[emailIndex]);
+
+        // Ignore completely empty spreadsheet rows.
+        if (!email && row.every(value => value === "" || value == null)) {
+            return;
+        }
+
+        if (!email) {
+            throw new Error(`Missing student email on row ${rowNumber}.`);
+        }
+
+        if (seenEmails.has(email)) {
+            throw new Error(
+                `Duplicate email "${email}" on row ${rowNumber}.`
+            );
+        }
+
+        seenEmails.add(email);
+
+        if (!studentMap.has(email)) {
+            throw new Error(
+                `${email} is not enrolled in this subject (row ${rowNumber}).`
+            );
+        }
+
+        const readScore = column => {
+            const value = row[column.index];
+
+            if (value === "" || value == null) {
+                throw new Error(
+                    `Missing ${column.name} score for ${email} (row ${rowNumber}).`
+                );
+            }
+
+            const score = Number(value);
+
+            if (
+                !Number.isFinite(score) ||
+                score < 0 ||
+                score > column.maxScore
+            ) {
+                throw new Error(
+                    `Invalid ${column.name} score for ${email}. ` +
+                    `Expected a value between 0 and ${column.maxScore} (row ${rowNumber}).`
+                );
+            }
+
+            return score;
+        };
+
+        const rawCA = caColumns.reduce(
+            (total, column) => total + readScore(column),
+            0
+        );
+
+        const rawExam = readScore(examColumn);
+
+        // Convert raw CA scores into the school's configured CA distribution.
+        const normalizedCA = Number(
+            ((rawCA / totalCAMax) * caWeight).toFixed(2)
+        );
+
+        // Normalize examination score to the configured examination weight.
+        const normalizedExam = Number(
+            ((rawExam / examColumn.maxScore) * examWeight).toFixed(2)
+        );
+
+        results.push({
+            email,
+            studentId: studentMap.get(email).id,
+            caScore: normalizedCA,
+            examScore: normalizedExam,
+            rawCA,
+            totalCAMax,
+            rawExam,
+            examMax: examColumn.maxScore,
+        });
+    });
+
+    if (!results.length) {
+        throw new Error("No valid student records were found.");
+    }
+
+    // Require every enrolled student to appear exactly once.
+    const missingEmails = [...studentMap.keys()].filter(
+        email => !seenEmails.has(email)
+    );
+
+    if (missingEmails.length) {
+        const preview = missingEmails.slice(0, 5).join(", ");
+
+        throw new Error(
+            `${missingEmails.length} enrolled student(s) are missing from the spreadsheet: ` +
+            preview +
+            (missingEmails.length > 5 ? "..." : "")
+        );
+    }
+
+    return {
+        entries: results,
+        caColumns,
+        examColumn,
+        totalCAMax,
+    };
+};
+
+
+/* =========================================================
+   EXAMINATIONS PAGE
+   ========================================================= */
+
 function ExaminationsPage() {
     const [sessions, setSessions] = useState([]);
     const [classSessions, setClassSessions] = useState([]);
     const [terms, setTerms] = useState([]);
     const [exams, setExams] = useState([]);
     const [classSubjects, setClassSubjects] = useState([]);
+
     const [selectedSession, setSelectedSession] = useState("");
     const [selectedCS, setSelectedCS] = useState("");
     const [selectedTerm, setSelectedTerm] = useState("");
+
     const [loading, setLoading] = useState(false);
-    const [scoreConfig, setScoreConfig] = useState({ caWeight: 40, examWeight: 60 });
+
+    const [scoreConfig, setScoreConfig] = useState({
+        caWeight: 40,
+        examWeight: 60,
+    });
+
     const [showCreate, setShowCreate] = useState(false);
     const [creating, setCreating] = useState(false);
+
     const [examForm, setExamForm] = useState({
-        termId: "", classSubjectId: "", examDate: "",
-        examStartTime: "", durationMinutes: "", testMaxScore: "", examMaxScore: "",
+        termId: "",
+        classSubjectId: "",
+        examDate: "",
+        examStartTime: "",
+        durationMinutes: "",
+        testMaxScore: "",
+        examMaxScore: "",
     });
+
+    // Existing manual entry state.
     const [showBulkResults, setShowBulkResults] = useState(null);
     const [showBulkTestScores, setShowBulkTestScores] = useState(null);
+
     const [students, setStudents] = useState([]);
     const [scores, setScores] = useState({});
     const [testScores, setTestScores] = useState({});
+
     const [existingResultIds, setExistingResultIds] = useState({});
     const [existingTestScoreIds, setExistingTestScoreIds] = useState({});
+
     const [submitting, setSubmitting] = useState(false);
+
     const [showEdit, setShowEdit] = useState(null);
+
     const [editForm, setEditForm] = useState({
-        examDate: "", examStartTime: "", durationMinutes: "", testMaxScore: "", examMaxScore: "",
+        examDate: "",
+        examStartTime: "",
+        durationMinutes: "",
+        testMaxScore: "",
+        examMaxScore: "",
     });
+
     const [editing, setEditing] = useState(false);
+
     const [loadingStudents, setLoadingStudents] = useState(false);
     const [loadingClassSessions, setLoadingClassSessions] = useState(false);
     const [loadingTerms, setLoadingTerms] = useState(false);
-    // FIX: removed importScoreFile / importScoreResult — ImportScoresModal is self-contained
-    const [showImportScores, setShowImportScores] = useState(null); // { exam, scoreType }
+
+    // Combined spreadsheet upload.
+    const [showCombinedImport, setShowCombinedImport] = useState(null);
+    const [combinedFile, setCombinedFile] = useState(null);
+    const [combinedPreview, setCombinedPreview] = useState(null);
+    const [preparingImport, setPreparingImport] = useState(false);
+
+    const [importProgress, setImportProgress] = useState("");
+    const [importErrors, setImportErrors] = useState([]);
+
+    const combinedFileInputRef = useRef(null);
+
     const toast = useToast();
 
+
+    /* =====================================================
+       INITIAL DATA
+       ===================================================== */
+
     useEffect(() => {
+        let mounted = true;
+
         Promise.all([
             api.getSessions(),
-            api.getScoreConfig().catch(() => ({ data: { caWeight: 40, examWeight: 60 } })),
-        ]).then(([sessRes, cfgRes]) => {
-            setSessions(sessRes.data || []);
-            if (cfgRes.data) setScoreConfig(cfgRes.data);
-        }).catch(() => { });
+            api.getScoreConfig().catch(() => ({
+                data: {
+                    caWeight: 40,
+                    examWeight: 60,
+                },
+            })),
+        ])
+            .then(([sessionRes, configRes]) => {
+                if (!mounted) return;
+
+                setSessions(sessionRes.data || []);
+
+                if (configRes.data) {
+                    setScoreConfig({
+                        caWeight: Number(configRes.data.caWeight ?? 40),
+                        examWeight: Number(configRes.data.examWeight ?? 60),
+                    });
+                }
+            })
+            .catch(() => {
+                if (mounted) {
+                    toast.error("Failed to load examination configuration.");
+                }
+            });
+
+        return () => {
+            mounted = false;
+        };
     }, []);
 
-    // NOTE: ExaminationSummary from the API does not include testMaxScore /
-    // examMaxScore — these fall back to school config weights, which is correct.
-    const effectiveTestMax = (exam) => exam?.testMaxScore ?? scoreConfig.caWeight ?? 40;
-    const effectiveExamMax = (exam) => exam?.examMaxScore ?? scoreConfig.examWeight ?? 60;
 
-    const handleSelectSession = async (sessionId) => {
+    /* =====================================================
+       EFFECTIVE SCORE WEIGHTS
+       ===================================================== */
+
+    const effectiveTestMax = exam =>
+        Number(exam?.testMaxScore ?? scoreConfig.caWeight ?? 40);
+
+    const effectiveExamMax = exam =>
+        Number(exam?.examMaxScore ?? scoreConfig.examWeight ?? 60);
+
+
+    /* =====================================================
+       SESSION / CLASS / TERM SELECTION
+       ===================================================== */
+
+    const handleSelectSession = async sessionId => {
         setSelectedSession(sessionId);
-        setSelectedCS(""); setSelectedTerm(""); setExams([]);
-        setClassSessions([]); setTerms([]); setClassSubjects([]);
+
+        setSelectedCS("");
+        setSelectedTerm("");
+
+        setExams([]);
+        setClassSessions([]);
+        setTerms([]);
+        setClassSubjects([]);
+
         if (!sessionId) return;
+
         setLoadingClassSessions(true);
-        const r = await api.getClassSessions(sessionId).catch(() => ({ data: [] }));
-        setClassSessions(r.data || []);
-        setLoadingClassSessions(false);
+
+        try {
+            const response = await api.getClassSessions(sessionId);
+            setClassSessions(response.data || []);
+        } catch {
+            toast.error("Failed to load classes.");
+        } finally {
+            setLoadingClassSessions(false);
+        }
     };
 
-    const handleSelectCS = async (csId) => {
+
+    const handleSelectCS = async csId => {
         setSelectedCS(csId);
-        setSelectedTerm(""); setExams([]); setStudents([]);
-        setTerms([]); setClassSubjects([]);
+
+        setSelectedTerm("");
+        setExams([]);
+        setStudents([]);
+
+        setTerms([]);
+        setClassSubjects([]);
+
         if (!csId) return;
+
         setLoadingTerms(true);
-        const [t, subj] = await Promise.all([
-            api.getTerms(csId).catch(() => ({ data: [] })),
-            api.getClassSubjects(csId).catch(() => ({ data: [] })),
-        ]);
-        setTerms(t.data || []);
-        setClassSubjects(subj.data || []);
-        setLoadingTerms(false);
+
+        try {
+            const [termRes, subjectRes] = await Promise.all([
+                api.getTerms(csId),
+                api.getClassSubjects(csId),
+            ]);
+
+            setTerms(termRes.data || []);
+            setClassSubjects(subjectRes.data || []);
+        } catch {
+            toast.error("Failed to load class subjects and terms.");
+        } finally {
+            setLoadingTerms(false);
+        }
     };
 
-    const handleSelectTerm = async (termId) => {
+
+    const handleSelectTerm = async termId => {
         setSelectedTerm(termId);
+
+        setExams([]);
+
         if (!termId) return;
+
         setLoading(true);
-        const r = await api.getExaminationsByTerm(termId).catch(() => ({ data: [] }));
-        setExams(r.data || []);
-        setLoading(false);
+
+        try {
+            const response = await api.getExaminationsByTerm(termId);
+            setExams(response.data || []);
+        } catch {
+            toast.error("Failed to load examinations.");
+        } finally {
+            setLoading(false);
+        }
     };
+
+
+    /* =====================================================
+       CREATE EXAMINATION
+       ===================================================== */
 
     const handleCreateExam = async () => {
+        if (!examForm.termId || !examForm.classSubjectId) {
+            toast.warn("Select a subject.");
+            return;
+        }
+
         setCreating(true);
+
         try {
             const payload = {
                 termId: parseInt(examForm.termId, 10),
                 classSubjectId: parseInt(examForm.classSubjectId, 10),
             };
-            if (examForm.examDate) payload.examDate = examForm.examDate;
-            if (examForm.examStartTime) payload.examStartTime = examForm.examStartTime;
-            if (examForm.durationMinutes) payload.durationMinutes = parseInt(examForm.durationMinutes, 10);
-            if (examForm.testMaxScore) payload.testMaxScore = parseFloat(examForm.testMaxScore);
-            if (examForm.examMaxScore) payload.examMaxScore = parseFloat(examForm.examMaxScore);
+
+            if (examForm.examDate) {
+                payload.examDate = examForm.examDate;
+            }
+
+            if (examForm.examStartTime) {
+                payload.examStartTime = examForm.examStartTime;
+            }
+
+            if (examForm.durationMinutes) {
+                payload.durationMinutes = parseInt(
+                    examForm.durationMinutes,
+                    10
+                );
+            }
+
+            if (examForm.testMaxScore !== "") {
+                payload.testMaxScore = parseFloat(examForm.testMaxScore);
+            }
+
+            if (examForm.examMaxScore !== "") {
+                payload.examMaxScore = parseFloat(examForm.examMaxScore);
+            }
+
             await api.createExamination(payload);
-            toast.success("Examination created");
+
+            toast.success("Examination created.");
+
             setShowCreate(false);
-            if (selectedTerm) handleSelectTerm(selectedTerm);
-        } catch (e) { toast.error(e.message); }
-        setCreating(false);
+
+            if (selectedTerm) {
+                await handleSelectTerm(selectedTerm);
+            }
+        } catch (error) {
+            toast.error(error.message || "Failed to create examination.");
+        } finally {
+            setCreating(false);
+        }
     };
+
+
+    /* =====================================================
+       UPDATE EXAMINATION
+       ===================================================== */
 
     const handleUpdateExam = async () => {
+        if (!showEdit) return;
+
         setEditing(true);
+
         try {
             const payload = {};
-            if (editForm.examDate) payload.examDate = editForm.examDate;
-            if (editForm.examStartTime) payload.examStartTime = editForm.examStartTime;
-            if (editForm.durationMinutes) payload.durationMinutes = parseInt(editForm.durationMinutes, 10);
-            if (editForm.testMaxScore) payload.testMaxScore = parseFloat(editForm.testMaxScore);
-            if (editForm.examMaxScore) payload.examMaxScore = parseFloat(editForm.examMaxScore);
+
+            if (editForm.examDate) {
+                payload.examDate = editForm.examDate;
+            }
+
+            if (editForm.examStartTime) {
+                payload.examStartTime = editForm.examStartTime;
+            }
+
+            if (editForm.durationMinutes) {
+                payload.durationMinutes = parseInt(
+                    editForm.durationMinutes,
+                    10
+                );
+            }
+
+            if (editForm.testMaxScore !== "") {
+                payload.testMaxScore = parseFloat(editForm.testMaxScore);
+            }
+
+            if (editForm.examMaxScore !== "") {
+                payload.examMaxScore = parseFloat(editForm.examMaxScore);
+            }
+
             await api.updateExamination(showEdit.id, payload);
-            toast.success("Examination updated");
+
+            toast.success("Examination updated.");
+
             setShowEdit(null);
-            if (selectedTerm) handleSelectTerm(selectedTerm);
-        } catch (e) { toast.error(e.message); }
-        setEditing(false);
+
+            if (selectedTerm) {
+                await handleSelectTerm(selectedTerm);
+            }
+        } catch (error) {
+            toast.error(error.message || "Failed to update examination.");
+        } finally {
+            setEditing(false);
+        }
     };
 
-    const handleOpenBulk = async (exam) => {
+
+    /* =====================================================
+       OPEN MANUAL EXAM RESULTS
+       ===================================================== */
+
+    const handleOpenBulk = async exam => {
         setShowBulkResults(exam);
+
         setScores({});
         setExistingResultIds({});
+
         setLoadingStudents(true);
+
         try {
             const [studentsRes, existingRes] = await Promise.all([
                 api.getStudentsBySubject(exam.classSubjectId),
                 api.getExistingScores(exam.id),
             ]);
+
             const enrolled = studentsRes.data || [];
+
             const examScores = existingRes.data?.examScores || {};
             const resultIds = existingRes.data?.resultIds || {};
-            // Normalize all keys to strings
-            const normResultIds = Object.fromEntries(Object.entries(resultIds).map(([k, v]) => [String(k), v]));
-            const normExamScores = Object.fromEntries(Object.entries(examScores).map(([k, v]) => [String(k), v]));
+
+            const normalizedIds = Object.fromEntries(
+                Object.entries(resultIds).map(([key, value]) => [
+                    String(key),
+                    value,
+                ])
+            );
+
+            const normalizedScores = Object.fromEntries(
+                Object.entries(examScores).map(([key, value]) => [
+                    String(key),
+                    value,
+                ])
+            );
+
             setStudents(enrolled);
-            setExistingResultIds(normResultIds);
+            setExistingResultIds(normalizedIds);
+
             const initial = {};
-            enrolled.forEach(s => {
-                initial[s.id] = normExamScores[String(s.id)] != null ? String(normExamScores[String(s.id)]) : "";
+
+            enrolled.forEach(student => {
+                const value = normalizedScores[String(student.id)];
+
+                initial[student.id] =
+                    value != null ? String(value) : "";
             });
+
             setScores(initial);
-        } catch { toast.error("Failed to load enrolled students"); }
-        setLoadingStudents(false);
+        } catch {
+            toast.error("Failed to load enrolled students.");
+        } finally {
+            setLoadingStudents(false);
+        }
     };
 
-    const handleOpenBulkTestScores = async (exam) => {
+
+    /* =====================================================
+       OPEN MANUAL CA ENTRY
+       ===================================================== */
+
+    const handleOpenBulkTestScores = async exam => {
         setShowBulkTestScores(exam);
+
         setTestScores({});
         setExistingTestScoreIds({});
+
         setLoadingStudents(true);
+
         try {
             const [studentsRes, existingRes] = await Promise.all([
                 api.getStudentsBySubject(exam.classSubjectId),
                 api.getExistingScores(exam.id),
             ]);
+
             const enrolled = studentsRes.data || [];
+
             const caScores = existingRes.data?.testScores || {};
             const testScoreIds = existingRes.data?.testScoreIds || {};
-            // FIX: normalize keys consistently, same as handleOpenBulk
-            const normTestScoreIds = Object.fromEntries(Object.entries(testScoreIds).map(([k, v]) => [String(k), v]));
-            const normCaScores = Object.fromEntries(Object.entries(caScores).map(([k, v]) => [String(k), v]));
+
+            const normalizedIds = Object.fromEntries(
+                Object.entries(testScoreIds).map(([key, value]) => [
+                    String(key),
+                    value,
+                ])
+            );
+
+            const normalizedScores = Object.fromEntries(
+                Object.entries(caScores).map(([key, value]) => [
+                    String(key),
+                    value,
+                ])
+            );
+
             setStudents(enrolled);
-            setExistingTestScoreIds(normTestScoreIds);
+            setExistingTestScoreIds(normalizedIds);
+
             const initial = {};
-            enrolled.forEach(s => {
-                initial[s.id] = normCaScores[String(s.id)] != null ? String(normCaScores[String(s.id)]) : "";
+
+            enrolled.forEach(student => {
+                const value = normalizedScores[String(student.id)];
+
+                initial[student.id] =
+                    value != null ? String(value) : "";
             });
+
             setTestScores(initial);
-        } catch { toast.error("Failed to load enrolled students"); }
-        setLoadingStudents(false);
+        } catch {
+            toast.error("Failed to load enrolled students.");
+        } finally {
+            setLoadingStudents(false);
+        }
     };
+
+
+    /* =====================================================
+       MANUAL EXAM RESULTS SUBMISSION
+       ===================================================== */
 
     const handleBulkSubmit = async () => {
-        const entries = Object.entries(scores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
-        if (entries.length === 0) { toast.warn("Enter at least one score"); return; }
+        if (!showBulkResults) return;
+
+        const entries = Object.entries(scores).filter(
+            ([, value]) =>
+                value !== "" &&
+                Number.isFinite(Number(value))
+        );
+
+        if (!entries.length) {
+            toast.warn("Enter at least one examination score.");
+            return;
+        }
+
+        const max = effectiveExamMax(showBulkResults);
+
+        const invalid = entries.find(
+            ([, value]) => Number(value) < 0 || Number(value) > max
+        );
+
+        if (invalid) {
+            toast.error(`Examination scores must be between 0 and ${max}.`);
+            return;
+        }
+
         setSubmitting(true);
+
         try {
-            const updates = entries.filter(([sid]) => existingResultIds[String(sid)] != null);
-            const inserts = entries.filter(([sid]) => existingResultIds[String(sid)] == null);
-            const promises = [
-                ...updates.map(([sid, sc]) => api.updateResult(existingResultIds[String(sid)], { score: parseFloat(sc) })),
+            const updates = entries.filter(
+                ([studentId]) =>
+                    existingResultIds[String(studentId)] != null
+            );
+
+            const inserts = entries.filter(
+                ([studentId]) =>
+                    existingResultIds[String(studentId)] == null
+            );
+
+            const operations = [
+                ...updates.map(([studentId, score]) =>
+                    api.updateResult(
+                        existingResultIds[String(studentId)],
+                        { score: Number(score) }
+                    )
+                ),
             ];
-            if (inserts.length > 0) {
-                promises.push(api.bulkRecordResults(
-                    showBulkResults.id,
-                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc) }))
-                ));
+
+            if (inserts.length) {
+                operations.push(
+                    api.bulkRecordResults(
+                        showBulkResults.id,
+                        inserts.map(([studentId, score]) => ({
+                            studentId: parseInt(studentId, 10),
+                            score: Number(score),
+                        }))
+                    )
+                );
             }
-            await Promise.all(promises);
-            toast.success(`${entries.length} exam result${entries.length !== 1 ? "s" : ""} ${updates.length > 0 && inserts.length === 0 ? "updated" : "saved"}`);
+
+            await Promise.all(operations);
+
+            toast.success(
+                `${entries.length} examination result(s) saved successfully.`
+            );
+
             setShowBulkResults(null);
-        } catch (e) { toast.error(e.message); }
-        setSubmitting(false);
+
+            if (selectedTerm) {
+                await handleSelectTerm(selectedTerm);
+            }
+        } catch (error) {
+            toast.error(
+                error.message ||
+                "Some examination results could not be saved."
+            );
+        } finally {
+            setSubmitting(false);
+        }
     };
 
+
+    /* =====================================================
+       MANUAL CA SUBMISSION
+       ===================================================== */
+
     const handleBulkTestScoreSubmit = async () => {
-        const entries = Object.entries(testScores).filter(([, v]) => v !== "" && !isNaN(parseFloat(v)));
-        if (entries.length === 0) { toast.warn("Enter at least one score"); return; }
+        if (!showBulkTestScores) return;
+
+        const entries = Object.entries(testScores).filter(
+            ([, value]) =>
+                value !== "" &&
+                Number.isFinite(Number(value))
+        );
+
+        if (!entries.length) {
+            toast.warn("Enter at least one CA score.");
+            return;
+        }
+
+        const max = effectiveTestMax(showBulkTestScores);
+
+        const invalid = entries.find(
+            ([, value]) => Number(value) < 0 || Number(value) > max
+        );
+
+        if (invalid) {
+            toast.error(`CA scores must be between 0 and ${max}.`);
+            return;
+        }
+
         setSubmitting(true);
+
         try {
-            const updates = entries.filter(([sid]) => existingTestScoreIds[String(sid)] != null);
-            const inserts = entries.filter(([sid]) => existingTestScoreIds[String(sid)] == null);
-            await Promise.all([
-                ...updates.map(([sid, sc]) => api.updateTestScore(existingTestScoreIds[String(sid)], { score: parseFloat(sc) })),
-                inserts.length > 0 && api.bulkRecordTestScores(
-                    showBulkTestScores.id,
-                    inserts.map(([sid, sc]) => ({ studentId: parseInt(sid), score: parseFloat(sc) }))
+            const updates = entries.filter(
+                ([studentId]) =>
+                    existingTestScoreIds[String(studentId)] != null
+            );
+
+            const inserts = entries.filter(
+                ([studentId]) =>
+                    existingTestScoreIds[String(studentId)] == null
+            );
+
+            const operations = [
+                ...updates.map(([studentId, score]) =>
+                    api.updateTestScore(
+                        existingTestScoreIds[String(studentId)],
+                        { score: Number(score) }
+                    )
                 ),
-            ].filter(Boolean));
-            toast.success(`${entries.length} CA score${entries.length !== 1 ? "s" : ""} ${updates.length > 0 && inserts.length === 0 ? "updated" : "saved"}`);
+            ];
+
+            if (inserts.length) {
+                operations.push(
+                    api.bulkRecordTestScores(
+                        showBulkTestScores.id,
+                        inserts.map(([studentId, score]) => ({
+                            studentId: parseInt(studentId, 10),
+                            score: Number(score),
+                        }))
+                    )
+                );
+            }
+
+            await Promise.all(operations);
+
+            toast.success(
+                `${entries.length} CA score(s) saved successfully.`
+            );
+
             setShowBulkTestScores(null);
-        } catch (e) { toast.error(e.message); }
-        setSubmitting(false);
+
+            if (selectedTerm) {
+                await handleSelectTerm(selectedTerm);
+            }
+        } catch (error) {
+            toast.error(
+                error.message || "Some CA scores could not be saved."
+            );
+        } finally {
+            setSubmitting(false);
+        }
     };
+
+
+    /* =====================================================
+       COMBINED IMPORT: RESET STATE
+       ===================================================== */
+
+    const resetCombinedImport = () => {
+        setCombinedFile(null);
+        setCombinedPreview(null);
+        setImportProgress("");
+        setImportErrors([]);
+
+        if (combinedFileInputRef.current) {
+            combinedFileInputRef.current.value = "";
+        }
+    };
+
+
+    const closeCombinedImport = () => {
+        if (submitting || preparingImport) return;
+
+        setShowCombinedImport(null);
+        resetCombinedImport();
+    };
+
+
+    /* =====================================================
+       COMBINED IMPORT: OPEN
+       ===================================================== */
+
+    const handleOpenCombinedImport = exam => {
+        resetCombinedImport();
+        setShowCombinedImport(exam);
+    };
+
+
+    /* =====================================================
+       COMBINED IMPORT: DOWNLOAD TEMPLATE
+       ===================================================== */
+
+    const handleDownloadCombinedTemplate = async () => {
+        if (!showCombinedImport) return;
+
+        try {
+            setPreparingImport(true);
+
+            const response = await api.getStudentsBySubject(
+                showCombinedImport.classSubjectId
+            );
+
+            const enrolled = response.data || [];
+
+            if (!enrolled.length) {
+                throw new Error("No students are enrolled in this subject.");
+            }
+
+            const studentsWithoutEmail = enrolled.filter(
+                student => !getNormalizedEmail(student.email)
+            );
+
+            if (studentsWithoutEmail.length) {
+                throw new Error(
+                    `${studentsWithoutEmail.length} enrolled student(s) have no email address.`
+                );
+            }
+
+            const emails = enrolled.map(student => [
+                getNormalizedEmail(student.email),
+            ]);
+
+            const headers = [
+                "Student Email",
+                "CA1 /10",
+                "CA2 /10",
+                "CA3 /10",
+                `Exam /${effectiveExamMax(showCombinedImport)}`,
+            ];
+
+            const worksheet = XLSX.utils.aoa_to_sheet([
+                headers,
+                ...emails.map(email => [...email, "", "", "", ""]),
+            ]);
+
+            worksheet["!cols"] = [
+                { wch: 32 },
+                { wch: 14 },
+                { wch: 14 },
+                { wch: 14 },
+                { wch: 18 },
+            ];
+
+            worksheet["!freeze"] = {
+                xSplit: 1,
+                ySplit: 1,
+                topLeftCell: "B2",
+                activePane: "bottomRight",
+                state: "frozen",
+            };
+
+            const workbook = XLSX.utils.book_new();
+
+            XLSX.utils.book_append_sheet(
+                workbook,
+                worksheet,
+                "Student Scores"
+            );
+
+            XLSX.writeFile(
+                workbook,
+                `${String(showCombinedImport.subjectName || "Subject")
+                    .replace(/[^a-z0-9-_]/gi, "_")}_Scores_Template.xlsx`
+            );
+
+            toast.success(
+                "Spreadsheet template downloaded. Edit the CA headers to match your assessment structure."
+            );
+        } catch (error) {
+            toast.error(error.message || "Failed to download template.");
+        } finally {
+            setPreparingImport(false);
+        }
+    };
+
+
+    /* =====================================================
+       COMBINED IMPORT: PREPARE AND VALIDATE
+       ===================================================== */
+
+    const handlePrepareCombinedImport = async file => {
+        if (!file || !showCombinedImport) return;
+
+        const extension = file.name.split(".").pop()?.toLowerCase();
+
+        if (!["xlsx", "xls", "csv"].includes(extension)) {
+            toast.error("Upload an Excel or CSV spreadsheet.");
+            return;
+        }
+
+        if (file.size > 10 * 1024 * 1024) {
+            toast.error("File size must not exceed 10 MB.");
+            return;
+        }
+
+        setCombinedFile(file);
+        setCombinedPreview(null);
+        setImportErrors([]);
+
+        setPreparingImport(true);
+
+        try {
+            // Retrieve the complete enrolled student list.
+            const studentsRes = await api.getStudentsBySubject(
+                showCombinedImport.classSubjectId
+            );
+
+            const enrolled = studentsRes.data || [];
+
+            if (!enrolled.length) {
+                throw new Error("No students are enrolled in this subject.");
+            }
+
+            // Read workbook.
+            const buffer = await file.arrayBuffer();
+
+            const workbook = XLSX.read(buffer, {
+                type: "array",
+                cellDates: false,
+            });
+
+            // Validate all records and calculate normalized scores.
+            const parsed = parseScoreSpreadsheet(
+                workbook,
+                enrolled,
+                effectiveTestMax(showCombinedImport),
+                effectiveExamMax(showCombinedImport)
+            );
+
+            setCombinedPreview({
+                ...parsed,
+                students: enrolled,
+                fileName: file.name,
+            });
+
+            toast.success(
+                `${parsed.entries.length} student records validated successfully.`
+            );
+        } catch (error) {
+            setCombinedPreview(null);
+
+            setImportErrors([error.message || "Spreadsheet validation failed."]);
+
+            toast.error(
+                error.message || "Spreadsheet validation failed."
+            );
+        } finally {
+            setPreparingImport(false);
+        }
+    };
+
+
+    /* =====================================================
+       COMBINED IMPORT: SAFE PERSISTENCE
+       ===================================================== */
+
+    const persistScoreBatch = async (
+        exam,
+        entries,
+        scoreType
+    ) => {
+        /*
+         * Always fetch fresh IDs before persisting.
+         *
+         * This is important for retries: if a previous upload
+         * partially completed, records already created will be
+         * identified and updated instead of inserted again.
+         */
+
+        const existingRes = await api.getExistingScores(exam.id);
+
+        const idMap = scoreType === "CA"
+            ? existingRes.data?.testScoreIds || {}
+            : existingRes.data?.resultIds || {};
+
+        const updates = [];
+        const inserts = [];
+
+        entries.forEach(entry => {
+            const studentId = Number(entry.studentId);
+
+            const score = scoreType === "CA"
+                ? entry.caScore
+                : entry.examScore;
+
+            const existingId = idMap[String(studentId)];
+
+            if (existingId != null) {
+                updates.push({
+                    id: existingId,
+                    score,
+                });
+            } else {
+                inserts.push({
+                    studentId,
+                    score,
+                });
+            }
+        });
+
+        /*
+         * Process updates in small batches to avoid flooding
+         * the API with hundreds of simultaneous requests.
+         */
+
+        const updateBatchSize = 10;
+
+        let updatedCount = 0;
+
+        for (
+            let i = 0;
+            i < updates.length;
+            i += updateBatchSize
+        ) {
+            const batch = updates.slice(i, i + updateBatchSize);
+
+            const settled = await Promise.allSettled(
+                batch.map(item =>
+                    scoreType === "CA"
+                        ? api.updateTestScore(item.id, {
+                            score: item.score,
+                        })
+                        : api.updateResult(item.id, {
+                            score: item.score,
+                        })
+                )
+            );
+
+            const failed = settled.filter(
+                result => result.status === "rejected"
+            );
+
+            if (failed.length) {
+                throw new Error(
+                    `${scoreType}: ${failed.length} existing score update(s) failed. ` +
+                    `The upload is incomplete. Please retry.`
+                );
+            }
+
+            updatedCount += batch.length;
+        }
+
+        /*
+         * Insert new records using the existing bulk APIs.
+         */
+
+        let insertedCount = 0;
+
+        if (inserts.length) {
+            if (scoreType === "CA") {
+                await api.bulkRecordTestScores(
+                    exam.id,
+                    inserts
+                );
+            } else {
+                await api.bulkRecordResults(
+                    exam.id,
+                    inserts
+                );
+            }
+
+            insertedCount = inserts.length;
+        }
+
+        return {
+            total: entries.length,
+            updated: updatedCount,
+            inserted: insertedCount,
+        };
+    };
+
+
+    /* =====================================================
+       COMBINED IMPORT: SUBMIT
+       ===================================================== */
+
+    const handleCombinedImport = async () => {
+        if (!showCombinedImport || !combinedPreview) {
+            toast.warn("Prepare and validate a spreadsheet first.");
+            return;
+        }
+
+        const exam = showCombinedImport;
+        const entries = combinedPreview.entries;
+
+        setSubmitting(true);
+        setImportErrors([]);
+
+        let caSaved = false;
+        let examSaved = false;
+
+        try {
+            /*
+             * PHASE 1: SAVE CA SCORES
+             *
+             * CA is saved first because it is the first
+             * component of the combined upload.
+             */
+
+            setImportProgress("Saving normalized CA scores...");
+
+            const caResult = await persistScoreBatch(
+                exam,
+                entries,
+                "CA"
+            );
+
+            caSaved = true;
+
+            /*
+             * PHASE 2: SAVE EXAMINATION RESULTS
+             *
+             * This phase only begins after CA persistence
+             * has completed successfully.
+             */
+
+            setImportProgress("Saving examination scores...");
+
+            const examResult = await persistScoreBatch(
+                exam,
+                entries,
+                "EXAM"
+            );
+
+            examSaved = true;
+
+            /*
+             * PHASE 3: SUCCESS
+             */
+
+            setImportProgress("Refreshing examination records...");
+
+            toast.success(
+                `Upload completed! ${entries.length} students processed.`
+            );
+
+            setShowCombinedImport(null);
+            resetCombinedImport();
+
+            if (selectedTerm) {
+                await handleSelectTerm(selectedTerm);
+            }
+
+        } catch (error) {
+            const message = error.message || "Score upload failed.";
+
+            setImportErrors([message]);
+
+            if (caSaved && !examSaved) {
+                toast.error(
+                    "CA scores were saved, but examination scores were not fully saved. " +
+                    "You can safely retry the same spreadsheet."
+                );
+            } else {
+                toast.error(message);
+            }
+        } finally {
+            setImportProgress("");
+            setSubmitting(false);
+        }
+    };
+
+
+    /* =====================================================
+       RENDER
+       ===================================================== */
 
     return (
         <div className="fade-up">
-            <SectionHeader title="Examinations" subtitle="Create exams and record results" />
+
+            <SectionHeader
+                title="Examinations"
+                subtitle="Create examinations and record student results"
+            />
+
+            {/* SESSION / CLASS / TERM SELECTION */}
+
             <Card style={{ marginBottom: 18 }}>
-                <div className="grid-3col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
-                    <Select label="Session" value={selectedSession} onChange={e => handleSelectSession(e.target.value)}>
+                <div
+                    className="grid-3col"
+                    style={{
+                        display: "grid",
+                        gridTemplateColumns: "1fr 1fr 1fr",
+                        gap: 12,
+                    }}
+                >
+                    <Select
+                        label="Session"
+                        value={selectedSession}
+                        onChange={e => handleSelectSession(e.target.value)}
+                    >
                         <option value="">Select session</option>
-                        {sessions.map(s => <option key={s.id} value={s.id}>{s.sessionName}</option>)}
+
+                        {sessions.map(session => (
+                            <option
+                                key={session.id}
+                                value={session.id}
+                            >
+                                {session.sessionName}
+                            </option>
+                        ))}
                     </Select>
-                    {loadingClassSessions ? <SelectLoader label="Class" /> : (
-                        <Select label="Class" value={selectedCS} onChange={e => handleSelectCS(e.target.value)} disabled={!selectedSession}>
+
+                    {loadingClassSessions ? (
+                        <SelectLoader label="Class" />
+                    ) : (
+                        <Select
+                            label="Class"
+                            value={selectedCS}
+                            onChange={e => handleSelectCS(e.target.value)}
+                            disabled={!selectedSession}
+                        >
                             <option value="">Select class</option>
-                            {classSessions.map(cs => <option key={cs.id} value={cs.id}>{cs.className}</option>)}
+
+                            {classSessions.map(classSession => (
+                                <option
+                                    key={classSession.id}
+                                    value={classSession.id}
+                                >
+                                    {classSession.className}
+                                </option>
+                            ))}
                         </Select>
                     )}
-                    {loadingTerms ? <SelectLoader label="Term" /> : (
-                        <Select label="Term" value={selectedTerm} onChange={e => handleSelectTerm(e.target.value)} disabled={!selectedCS}>
+
+                    {loadingTerms ? (
+                        <SelectLoader label="Term" />
+                    ) : (
+                        <Select
+                            label="Term"
+                            value={selectedTerm}
+                            onChange={e => handleSelectTerm(e.target.value)}
+                            disabled={!selectedCS}
+                        >
                             <option value="">Select term</option>
-                            {terms.map(t => <option key={t.id} value={t.id}>Term {t.termNumber}</option>)}
+
+                            {terms.map(term => (
+                                <option
+                                    key={term.id}
+                                    value={term.id}
+                                >
+                                    Term {term.termNumber}
+                                </option>
+                            ))}
                         </Select>
                     )}
                 </div>
             </Card>
 
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-                <Badge color="blue">CA: {scoreConfig.caWeight} pts</Badge>
-                <Badge color="purple">Exam: {scoreConfig.examWeight} pts</Badge>
+
+            {/* SCHOOL SCORE CONFIGURATION */}
+
+            <div
+                style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    marginBottom: 12,
+                    flexWrap: "wrap",
+                }}
+            >
+                <Badge color="blue">
+                    CA: {scoreConfig.caWeight} pts
+                </Badge>
+
+                <Badge color="purple">
+                    Exam: {scoreConfig.examWeight} pts
+                </Badge>
             </div>
+
+
+            {/* EXAMINATION TABLE */}
 
             {selectedTerm && (
                 <div className="fade-up-1">
-                    <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 10 }}>
-                        <Btn onClick={() => { setShowCreate(true); setExamForm({ termId: selectedTerm, classSubjectId: "", examDate: "", examStartTime: "", durationMinutes: "", testMaxScore: "", examMaxScore: "" }); }} size="sm" icon="+">Create Examination</Btn>
+
+                    <div
+                        style={{
+                            display: "flex",
+                            justifyContent: "flex-end",
+                            marginBottom: 10,
+                        }}
+                    >
+                        <Btn
+                            onClick={() => {
+                                setShowCreate(true);
+
+                                setExamForm({
+                                    termId: selectedTerm,
+                                    classSubjectId: "",
+                                    examDate: "",
+                                    examStartTime: "",
+                                    durationMinutes: "",
+                                    testMaxScore: "",
+                                    examMaxScore: "",
+                                });
+                            }}
+                            size="sm"
+                            icon="+"
+                        >
+                            Create Examination
+                        </Btn>
                     </div>
+
                     <Card>
-                        <Table loading={loading} columns={[
-                            { label: "Subject", render: r => <span style={{ fontWeight: 600 }}>{r.subjectName}</span> },
-                            { label: "Term", render: r => r.termNumber ? <Badge color="blue">Term {r.termNumber}</Badge> : "—" },
-                            { label: "Exam Date", render: r => r.examDate ? new Date(r.examDate).toLocaleDateString() : <span style={{ color: "var(--text-3)" }}>TBD</span> },
-                            { label: "CA/Exam", render: r => <span style={{ fontSize: 11, color: "var(--text-2)" }}>{effectiveTestMax(r)}/{effectiveExamMax(r)}</span> },
-                            {
-                                label: "Actions", render: r => (
-                                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                                        <Btn size="sm" variant="warn" onClick={() => handleOpenBulkTestScores(r)}>CA Scores</Btn>
-                                        {/* FIX: removed stale setImportScoreFile / setImportScoreResult calls */}
-                                        <Btn size="sm" variant="ghost" icon="⬆" onClick={() => setShowImportScores({ exam: r, scoreType: "CA" })}>Import CA</Btn>
-                                        <Btn size="sm" variant="success" onClick={() => handleOpenBulk(r)}>Exam Results</Btn>
-                                        <Btn size="sm" variant="ghost" icon="⬆" onClick={() => setShowImportScores({ exam: r, scoreType: "EXAM" })}>Import Exam</Btn>
-                                        <Btn size="sm" variant="ghost" onClick={() => { setShowEdit(r); setEditForm({ examDate: r.examDate || "", examStartTime: "", durationMinutes: "", testMaxScore: effectiveTestMax(r), examMaxScore: effectiveExamMax(r) }); }}>Edit</Btn>
-                                    </div>
-                                )
-                            },
-                        ]} data={exams} emptyMsg="No examinations created for this term" />
+                        <Table
+                            loading={loading}
+                            columns={[
+                                {
+                                    label: "Subject",
+                                    render: row => (
+                                        <span style={{ fontWeight: 600 }}>
+                                            {row.subjectName}
+                                        </span>
+                                    ),
+                                },
+                                {
+                                    label: "Term",
+                                    render: row =>
+                                        row.termNumber
+                                            ? (
+                                                <Badge color="blue">
+                                                    Term {row.termNumber}
+                                                </Badge>
+                                            )
+                                            : "—",
+                                },
+                                {
+                                    label: "Exam Date",
+                                    render: row =>
+                                        row.examDate
+                                            ? new Date(row.examDate).toLocaleDateString()
+                                            : (
+                                                <span style={{ color: "var(--text-3)" }}>
+                                                    TBD
+                                                </span>
+                                            ),
+                                },
+                                {
+                                    label: "CA / Exam",
+                                    render: row => (
+                                        <span
+                                            style={{
+                                                fontSize: 11,
+                                                color: "var(--text-2)",
+                                            }}
+                                        >
+                                            {effectiveTestMax(row)} / {effectiveExamMax(row)}
+                                        </span>
+                                    ),
+                                },
+                                {
+                                    label: "Actions",
+                                    render: row => (
+                                        <div
+                                            style={{
+                                                display: "flex",
+                                                gap: 6,
+                                                flexWrap: "wrap",
+                                            }}
+                                        >
+                                            <Btn
+                                                size="sm"
+                                                variant="warn"
+                                                onClick={() =>
+                                                    handleOpenBulkTestScores(row)
+                                                }
+                                            >
+                                                CA Scores
+                                            </Btn>
+
+                                            <Btn
+                                                size="sm"
+                                                variant="success"
+                                                onClick={() =>
+                                                    handleOpenBulk(row)
+                                                }
+                                            >
+                                                Exam Results
+                                            </Btn>
+
+                                            <Btn
+                                                size="sm"
+                                                variant="primary"
+                                                icon="⬆"
+                                                onClick={() =>
+                                                    handleOpenCombinedImport(row)
+                                                }
+                                            >
+                                                Upload Scores
+                                            </Btn>
+
+                                            <Btn
+                                                size="sm"
+                                                variant="ghost"
+                                                onClick={() => {
+                                                    setShowEdit(row);
+
+                                                    setEditForm({
+                                                        examDate: row.examDate || "",
+                                                        examStartTime: "",
+                                                        durationMinutes: "",
+                                                        testMaxScore: effectiveTestMax(row),
+                                                        examMaxScore: effectiveExamMax(row),
+                                                    });
+                                                }}
+                                            >
+                                                Edit
+                                            </Btn>
+                                        </div>
+                                    ),
+                                },
+                            ]}
+                            data={exams}
+                            emptyMsg="No examinations created for this term"
+                        />
                     </Card>
                 </div>
             )}
 
-            {/* FIX: ImportScoresModal manages its own file/result state internally */}
-            <ImportScoresModal
-                open={!!showImportScores}
-                onClose={() => setShowImportScores(null)}
-                exam={showImportScores?.exam ?? null}
-                scoreType={showImportScores?.scoreType ?? "CA"}
-                effectiveTestMax={effectiveTestMax}
-                effectiveExamMax={effectiveExamMax}
-                onImported={() => { if (selectedTerm) handleSelectTerm(selectedTerm); }}
-            />
 
-            <Modal open={showCreate} onClose={() => setShowCreate(false)} title="Create Examination" width={520}>
-                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                    <Select label="Subject" value={examForm.classSubjectId} onChange={e => setExamForm(f => ({ ...f, classSubjectId: e.target.value }))}>
-                        <option value="">Select subject</option>
-                        {classSubjects.map(cs => <option key={cs.id} value={cs.id}>{cs.subjectName}</option>)}
-                    </Select>
-                    <div className="form-grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                        <Input label="Exam Date (optional)" type="date" value={examForm.examDate} onChange={e => setExamForm(f => ({ ...f, examDate: e.target.value }))} />
-                        <Input label="Start Time (optional)" type="time" value={examForm.examStartTime} onChange={e => setExamForm(f => ({ ...f, examStartTime: e.target.value }))} />
-                    </div>
-                    <Input label="Duration (minutes, optional)" type="number" placeholder="e.g. 90" value={examForm.durationMinutes} onChange={e => setExamForm(f => ({ ...f, durationMinutes: e.target.value }))} />
-                    <div style={{ paddingTop: 8, borderTop: "1px solid var(--border)" }}>
-                        <div style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 10 }}>Override score weights (optional)</div>
-                        <div className="form-grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                            <Input label={`CA Max (default: ${scoreConfig.caWeight})`} type="number" placeholder={String(scoreConfig.caWeight)} value={examForm.testMaxScore} onChange={e => setExamForm(f => ({ ...f, testMaxScore: e.target.value }))} />
-                            <Input label={`Exam Max (default: ${scoreConfig.examWeight})`} type="number" placeholder={String(scoreConfig.examWeight)} value={examForm.examMaxScore} onChange={e => setExamForm(f => ({ ...f, examMaxScore: e.target.value }))} />
+            {/* =================================================
+                COMBINED CA + EXAM SPREADSHEET IMPORT
+               ================================================= */}
+
+            <Modal
+                open={!!showCombinedImport}
+                onClose={closeCombinedImport}
+                title={`Upload Scores: ${showCombinedImport?.subjectName || ""}`}
+                width={580}
+            >
+                <div
+                    style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 16,
+                    }}
+                >
+
+                    {/* INFORMATION */}
+
+                    <div
+                        style={{
+                            padding: 14,
+                            background: "var(--accent-dim)",
+                            border: "1px solid rgba(79,142,247,.2)",
+                            borderRadius: "var(--radius)",
+                        }}
+                    >
+                        <div
+                            style={{
+                                fontWeight: 700,
+                                fontSize: 14,
+                                marginBottom: 6,
+                            }}
+                        >
+                            One upload. All student scores.
+                        </div>
+
+                        <div
+                            style={{
+                                fontSize: 12,
+                                color: "var(--text-2)",
+                                lineHeight: 1.7,
+                            }}
+                        >
+                            Upload a single spreadsheet containing every
+                            student's email, all continuous assessment scores,
+                            and the examination score for this subject.
+                            Both CA and examination records will be saved
+                            automatically.
                         </div>
                     </div>
-                </div>
-                <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 24 }}>
-                    <Btn variant="ghost" onClick={() => setShowCreate(false)}>Cancel</Btn>
-                    <Btn loading={creating} onClick={handleCreateExam}>Create</Btn>
-                </div>
-            </Modal>
 
-            <Modal open={!!showEdit} onClose={() => setShowEdit(null)} title={`Edit: ${showEdit?.subjectName || ""}`} width={480}>
-                <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-                    <div className="form-grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                        <Input label="Exam Date" type="date" value={editForm.examDate} onChange={e => setEditForm(f => ({ ...f, examDate: e.target.value }))} />
-                        <Input label="Start Time" type="time" value={editForm.examStartTime} onChange={e => setEditForm(f => ({ ...f, examStartTime: e.target.value }))} />
-                    </div>
-                    <Input label="Duration (minutes)" type="number" value={editForm.durationMinutes} onChange={e => setEditForm(f => ({ ...f, durationMinutes: e.target.value }))} />
-                    <div className="form-grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                        <Input label="CA Max Score" type="number" value={editForm.testMaxScore} onChange={e => setEditForm(f => ({ ...f, testMaxScore: e.target.value }))} />
-                        <Input label="Exam Max Score" type="number" value={editForm.examMaxScore} onChange={e => setEditForm(f => ({ ...f, examMaxScore: e.target.value }))} />
-                    </div>
-                </div>
-                <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 24 }}>
-                    <Btn variant="ghost" onClick={() => setShowEdit(null)}>Cancel</Btn>
-                    <Btn loading={editing} onClick={handleUpdateExam}>Save Changes</Btn>
-                </div>
-            </Modal>
 
-            <Modal open={!!showBulkResults} onClose={() => setShowBulkResults(null)} title={`Exam Results: ${showBulkResults?.subjectName || ""}`} width={520}>
-                <div style={{ fontSize: 12, color: "var(--text-2)", marginBottom: 12, padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)" }}>
-                    Exam score — max {effectiveExamMax(showBulkResults)} pts
-                </div>
-                <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {loadingStudents ? <ScoreInputSkeleton rows={6} /> : students.length === 0 ? (
-                        <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
-                    ) : students.map(s => {
-                        const max = effectiveExamMax(showBulkResults);
-                        const raw = parseFloat(scores[s.id]);
-                        return (
-                            <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
-                                <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
-                                <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
-                                    <Input type="number" placeholder={`0–${max}`} value={scores[s.id] || ""} onChange={e => setScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center" }} />
-                                    {scores[s.id] !== "" && !isNaN(raw) && <Badge color={gradeColor(gradeScore(raw / max * 100))}>{gradeScore(raw / max * 100)}</Badge>}
+                    {/* SCORE CONFIGURATION */}
+
+                    <div
+                        style={{
+                            display: "flex",
+                            gap: 8,
+                            flexWrap: "wrap",
+                        }}
+                    >
+                        <Badge color="blue">
+                            CA weight: {effectiveTestMax(showCombinedImport)}
+                        </Badge>
+
+                        <Badge color="purple">
+                            Exam weight: {effectiveExamMax(showCombinedImport)}
+                        </Badge>
+                    </div>
+
+
+                    {/* TEMPLATE DOWNLOAD */}
+
+                    <div
+                        style={{
+                            padding: 14,
+                            background: "var(--bg-2)",
+                            borderRadius: "var(--radius)",
+                            border: "1px solid var(--border)",
+                        }}
+                    >
+                        <div
+                            style={{
+                                fontWeight: 600,
+                                marginBottom: 5,
+                            }}
+                        >
+                            Step 1: Download the spreadsheet template
+                        </div>
+
+                        <div
+                            style={{
+                                fontSize: 12,
+                                color: "var(--text-2)",
+                                marginBottom: 12,
+                            }}
+                        >
+                            The template automatically includes all enrolled
+                            students' email addresses. No student names or
+                            IDs need to be entered.
+                        </div>
+
+                        <Btn
+                            size="sm"
+                            variant="secondary"
+                            loading={preparingImport}
+                            disabled={submitting}
+                            onClick={handleDownloadCombinedTemplate}
+                            icon="⬇"
+                        >
+                            Download Excel Template
+                        </Btn>
+                    </div>
+
+
+                    {/* SPREADSHEET FORMAT */}
+
+                    <div
+                        style={{
+                            padding: 14,
+                            background: "var(--bg-2)",
+                            borderRadius: "var(--radius)",
+                            border: "1px solid var(--border)",
+                        }}
+                    >
+                        <div
+                            style={{
+                                fontWeight: 600,
+                                marginBottom: 8,
+                            }}
+                        >
+                            Step 2: Fill in student scores
+                        </div>
+
+                        <div
+                            style={{
+                                fontSize: 12,
+                                color: "var(--text-2)",
+                                lineHeight: 1.8,
+                            }}
+                        >
+                            Example spreadsheet columns:
+
+                            <div
+                                style={{
+                                    overflowX: "auto",
+                                    marginTop: 8,
+                                }}
+                            >
+                                <table
+                                    style={{
+                                        width: "100%",
+                                        borderCollapse: "collapse",
+                                        fontSize: 11,
+                                        whiteSpace: "nowrap",
+                                    }}
+                                >
+                                    <thead>
+                                        <tr>
+                                            {[
+                                                "Student Email",
+                                                "CA1 /5",
+                                                "CA2 /10",
+                                                "CA3 /5",
+                                                "Exam /60",
+                                            ].map(header => (
+                                                <th
+                                                    key={header}
+                                                    style={{
+                                                        padding: "8px 10px",
+                                                        textAlign: "left",
+                                                        background: "var(--bg-3)",
+                                                        border: "1px solid var(--border)",
+                                                        color: "var(--text)",
+                                                    }}
+                                                >
+                                                    {header}
+                                                </th>
+                                            ))}
+                                        </tr>
+                                    </thead>
+
+                                    <tbody>
+                                        <tr>
+                                            {[
+                                                "student@email.com",
+                                                "5",
+                                                "9",
+                                                "5",
+                                                "52",
+                                            ].map((value, index) => (
+                                                <td
+                                                    key={index}
+                                                    style={{
+                                                        padding: "8px 10px",
+                                                        border: "1px solid var(--border)",
+                                                        color: "var(--text-2)",
+                                                    }}
+                                                >
+                                                    {value}
+                                                </td>
+                                            ))}
+                                        </tr>
+                                    </tbody>
+                                </table>
+                            </div>
+
+                            <div style={{ marginTop: 10 }}>
+                                <strong>Important:</strong> The numbers
+                                following the slash define the maximum score
+                                for that assessment. You can add, remove or
+                                rename CA columns, provided their headers
+                                follow the same format.
+                            </div>
+                        </div>
+                    </div>
+
+
+                    {/* FILE UPLOAD */}
+
+                    <div>
+                        <div
+                            style={{
+                                fontWeight: 600,
+                                fontSize: 13,
+                                marginBottom: 8,
+                            }}
+                        >
+                            Step 3: Upload completed spreadsheet
+                        </div>
+
+                        <input
+                            ref={combinedFileInputRef}
+                            type="file"
+                            accept=".xlsx,.xls,.csv"
+                            disabled={submitting || preparingImport}
+                            onChange={e => {
+                                const file = e.target.files?.[0];
+
+                                if (file) {
+                                    handlePrepareCombinedImport(file);
+                                }
+                            }}
+                            style={{
+                                width: "100%",
+                                padding: 12,
+                                background: "var(--bg-2)",
+                                border: "1px dashed var(--border-strong)",
+                                borderRadius: "var(--radius)",
+                                color: "var(--text-2)",
+                                fontSize: 12,
+                            }}
+                        />
+
+                        {combinedFile && (
+                            <div
+                                style={{
+                                    marginTop: 8,
+                                    fontSize: 12,
+                                    color: "var(--text-2)",
+                                }}
+                            >
+                                Selected file: <strong>{combinedFile.name}</strong>
+                            </div>
+                        )}
+                    </div>
+
+
+                    {/* VALIDATION LOADER */}
+
+                    {preparingImport && (
+                        <div
+                            style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 10,
+                                padding: 12,
+                                background: "var(--bg-2)",
+                                borderRadius: "var(--radius)",
+                                fontSize: 12,
+                                color: "var(--text-2)",
+                            }}
+                        >
+                            <Spinner size={16} />
+
+                            Validating student emails and scores...
+                        </div>
+                    )}
+
+
+                    {/* VALIDATION ERRORS */}
+
+                    {importErrors.length > 0 && (
+                        <div
+                            style={{
+                                padding: 12,
+                                background: "var(--danger-dim)",
+                                border: "1px solid rgba(244,63,94,.25)",
+                                borderRadius: "var(--radius)",
+                            }}
+                        >
+                            <div
+                                style={{
+                                    fontSize: 13,
+                                    fontWeight: 600,
+                                    color: "var(--danger)",
+                                    marginBottom: 6,
+                                }}
+                            >
+                                Upload validation / persistence issue
+                            </div>
+
+                            {importErrors.map((error, index) => (
+                                <div
+                                    key={index}
+                                    style={{
+                                        fontSize: 12,
+                                        color: "var(--text-2)",
+                                    }}
+                                >
+                                    {error}
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+
+                    {/* PREVIEW */}
+
+                    {combinedPreview && (
+                        <div
+                            style={{
+                                padding: 14,
+                                background: "var(--accent-2-dim)",
+                                border: "1px solid rgba(52,211,153,.25)",
+                                borderRadius: "var(--radius)",
+                            }}
+                        >
+                            <div
+                                style={{
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    alignItems: "center",
+                                    marginBottom: 12,
+                                    gap: 8,
+                                }}
+                            >
+                                <div style={{ fontWeight: 700 }}>
+                                    Spreadsheet validated
+                                </div>
+
+                                <Badge color="green">
+                                    Ready to upload
+                                </Badge>
+                            </div>
+
+                            <div
+                                style={{
+                                    display: "grid",
+                                    gridTemplateColumns: "repeat(2, 1fr)",
+                                    gap: 10,
+                                    marginBottom: 12,
+                                }}
+                            >
+                                <div>
+                                    <div style={{ fontSize: 11, color: "var(--text-2)" }}>
+                                        Students
+                                    </div>
+
+                                    <div style={{ fontSize: 20, fontWeight: 700 }}>
+                                        {combinedPreview.entries.length}
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <div style={{ fontSize: 11, color: "var(--text-2)" }}>
+                                        CA assessments
+                                    </div>
+
+                                    <div style={{ fontSize: 20, fontWeight: 700 }}>
+                                        {combinedPreview.caColumns.length}
+                                    </div>
                                 </div>
                             </div>
-                        );
-                    })}
+
+                            <div
+                                style={{
+                                    fontSize: 12,
+                                    color: "var(--text-2)",
+                                    marginBottom: 10,
+                                }}
+                            >
+                                Normalized scores will be saved as follows:
+                            </div>
+
+                            <div style={{ fontSize: 12, lineHeight: 1.9 }}>
+                                <div>
+                                    CA: {combinedPreview.totalCAMax} raw points
+                                    → {effectiveTestMax(showCombinedImport)} configured points
+                                </div>
+
+                                <div>
+                                    Exam: {combinedPreview.examColumn.maxScore} raw points
+                                    → {effectiveExamMax(showCombinedImport)} configured points
+                                </div>
+                            </div>
+
+                            {/* Sample normalized records */}
+
+                            <div
+                                style={{
+                                    marginTop: 12,
+                                    paddingTop: 12,
+                                    borderTop: "1px solid var(--border)",
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        fontSize: 12,
+                                        fontWeight: 600,
+                                        marginBottom: 8,
+                                    }}
+                                >
+                                    Preview of normalized scores
+                                </div>
+
+                                <div style={{ overflowX: "auto" }}>
+                                    <table
+                                        style={{
+                                            width: "100%",
+                                            borderCollapse: "collapse",
+                                            fontSize: 11,
+                                            whiteSpace: "nowrap",
+                                        }}
+                                    >
+                                        <thead>
+                                            <tr>
+                                                {[
+                                                    "Student Email",
+                                                    "Normalized CA",
+                                                    "Normalized Exam",
+                                                ].map(header => (
+                                                    <th
+                                                        key={header}
+                                                        style={{
+                                                            padding: 7,
+                                                            textAlign: "left",
+                                                            borderBottom: "1px solid var(--border)",
+                                                        }}
+                                                    >
+                                                        {header}
+                                                    </th>
+                                                ))}
+                                            </tr>
+                                        </thead>
+
+                                        <tbody>
+                                            {combinedPreview.entries.slice(0, 5).map(entry => (
+                                                <tr key={entry.studentId}>
+                                                    <td style={{ padding: 7 }}>
+                                                        {entry.email}
+                                                    </td>
+
+                                                    <td style={{ padding: 7 }}>
+                                                        {entry.caScore}
+                                                    </td>
+
+                                                    <td style={{ padding: 7 }}>
+                                                        {entry.examScore}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                {combinedPreview.entries.length > 5 && (
+                                    <div
+                                        style={{
+                                            fontSize: 11,
+                                            color: "var(--text-2)",
+                                            marginTop: 6,
+                                        }}
+                                    >
+                                        Showing 5 of {combinedPreview.entries.length} students.
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    )}
+
+
+                    {/* UPLOAD PROGRESS */}
+
+                    {submitting && (
+                        <div
+                            style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 10,
+                                padding: 12,
+                                background: "var(--bg-2)",
+                                borderRadius: "var(--radius)",
+                            }}
+                        >
+                            <Spinner size={16} />
+
+                            <span style={{ fontSize: 12 }}>
+                                {importProgress || "Processing scores..."}
+                            </span>
+                        </div>
+                    )}
+
+
+                    {/* ACTIONS */}
+
+                    <div
+                        style={{
+                            display: "flex",
+                            justifyContent: "flex-end",
+                            gap: 10,
+                            flexWrap: "wrap",
+                            marginTop: 4,
+                        }}
+                    >
+                        <Btn
+                            variant="ghost"
+                            disabled={submitting || preparingImport}
+                            onClick={closeCombinedImport}
+                        >
+                            Cancel
+                        </Btn>
+
+                        <Btn
+                            variant="success"
+                            disabled={
+                                !combinedPreview ||
+                                submitting ||
+                                preparingImport
+                            }
+                            loading={submitting}
+                            onClick={handleCombinedImport}
+                        >
+                            Upload CA & Exam Scores
+                        </Btn>
+                    </div>
+
                 </div>
-                <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
-                    <Btn variant="ghost" onClick={() => setShowBulkResults(null)}>Cancel</Btn>
-                    <Btn loading={submitting} onClick={handleBulkSubmit} variant="success">
-                        {Object.values(existingResultIds).some(id => id != null) ? "Update Results" : "Submit Results"}
+            </Modal>
+
+
+            {/* =================================================
+                CREATE EXAMINATION MODAL
+               ================================================= */}
+
+            <Modal
+                open={showCreate}
+                onClose={() => setShowCreate(false)}
+                title="Create Examination"
+                width={520}
+            >
+                <div
+                    style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 14,
+                    }}
+                >
+                    <Select
+                        label="Subject"
+                        value={examForm.classSubjectId}
+                        onChange={e =>
+                            setExamForm(f => ({
+                                ...f,
+                                classSubjectId: e.target.value,
+                            }))
+                        }
+                    >
+                        <option value="">Select subject</option>
+
+                        {classSubjects.map(subject => (
+                            <option
+                                key={subject.id}
+                                value={subject.id}
+                            >
+                                {subject.subjectName}
+                            </option>
+                        ))}
+                    </Select>
+
+                    <div
+                        className="form-grid-2"
+                        style={{
+                            display: "grid",
+                            gridTemplateColumns: "1fr 1fr",
+                            gap: 12,
+                        }}
+                    >
+                        <Input
+                            label="Exam Date (optional)"
+                            type="date"
+                            value={examForm.examDate}
+                            onChange={e =>
+                                setExamForm(f => ({
+                                    ...f,
+                                    examDate: e.target.value,
+                                }))
+                            }
+                        />
+
+                        <Input
+                            label="Start Time (optional)"
+                            type="time"
+                            value={examForm.examStartTime}
+                            onChange={e =>
+                                setExamForm(f => ({
+                                    ...f,
+                                    examStartTime: e.target.value,
+                                }))
+                            }
+                        />
+                    </div>
+
+                    <Input
+                        label="Duration (minutes, optional)"
+                        type="number"
+                        placeholder="e.g. 90"
+                        value={examForm.durationMinutes}
+                        onChange={e =>
+                            setExamForm(f => ({
+                                ...f,
+                                durationMinutes: e.target.value,
+                            }))
+                        }
+                    />
+
+                    <div
+                        style={{
+                            paddingTop: 8,
+                            borderTop: "1px solid var(--border)",
+                        }}
+                    >
+                        <div
+                            style={{
+                                fontSize: 12,
+                                color: "var(--text-2)",
+                                marginBottom: 10,
+                            }}
+                        >
+                            Override score weights (optional)
+                        </div>
+
+                        <div
+                            className="form-grid-2"
+                            style={{
+                                display: "grid",
+                                gridTemplateColumns: "1fr 1fr",
+                                gap: 12,
+                            }}
+                        >
+                            <Input
+                                label={`CA Max (default: ${scoreConfig.caWeight})`}
+                                type="number"
+                                placeholder={String(scoreConfig.caWeight)}
+                                value={examForm.testMaxScore}
+                                onChange={e =>
+                                    setExamForm(f => ({
+                                        ...f,
+                                        testMaxScore: e.target.value,
+                                    }))
+                                }
+                            />
+
+                            <Input
+                                label={`Exam Max (default: ${scoreConfig.examWeight})`}
+                                type="number"
+                                placeholder={String(scoreConfig.examWeight)}
+                                value={examForm.examMaxScore}
+                                onChange={e =>
+                                    setExamForm(f => ({
+                                        ...f,
+                                        examMaxScore: e.target.value,
+                                    }))
+                                }
+                            />
+                        </div>
+                    </div>
+                </div>
+
+                <div
+                    style={{
+                        display: "flex",
+                        gap: 10,
+                        justifyContent: "flex-end",
+                        marginTop: 24,
+                    }}
+                >
+                    <Btn
+                        variant="ghost"
+                        onClick={() => setShowCreate(false)}
+                    >
+                        Cancel
+                    </Btn>
+
+                    <Btn
+                        loading={creating}
+                        onClick={handleCreateExam}
+                    >
+                        Create
                     </Btn>
                 </div>
             </Modal>
 
-            <Modal open={!!showBulkTestScores} onClose={() => setShowBulkTestScores(null)} title={`CA Scores: ${showBulkTestScores?.subjectName || ""}`} width={520}>
-                <div style={{ fontSize: 12, color: "var(--warn)", marginBottom: 12, padding: "8px 12px", background: "var(--warn-dim)", borderRadius: "var(--radius)" }}>
-                    CA/test score — max {effectiveTestMax(showBulkTestScores)} pts
+
+            {/* =================================================
+                EDIT EXAMINATION MODAL
+               ================================================= */}
+
+            <Modal
+                open={!!showEdit}
+                onClose={() => setShowEdit(null)}
+                title={`Edit: ${showEdit?.subjectName || ""}`}
+                width={480}
+            >
+                <div
+                    style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 14,
+                    }}
+                >
+                    <div
+                        className="form-grid-2"
+                        style={{
+                            display: "grid",
+                            gridTemplateColumns: "1fr 1fr",
+                            gap: 12,
+                        }}
+                    >
+                        <Input
+                            label="Exam Date"
+                            type="date"
+                            value={editForm.examDate}
+                            onChange={e =>
+                                setEditForm(f => ({
+                                    ...f,
+                                    examDate: e.target.value,
+                                }))
+                            }
+                        />
+
+                        <Input
+                            label="Start Time"
+                            type="time"
+                            value={editForm.examStartTime}
+                            onChange={e =>
+                                setEditForm(f => ({
+                                    ...f,
+                                    examStartTime: e.target.value,
+                                }))
+                            }
+                        />
+                    </div>
+
+                    <Input
+                        label="Duration (minutes)"
+                        type="number"
+                        value={editForm.durationMinutes}
+                        onChange={e =>
+                            setEditForm(f => ({
+                                ...f,
+                                durationMinutes: e.target.value,
+                            }))
+                        }
+                    />
+
+                    <div
+                        className="form-grid-2"
+                        style={{
+                            display: "grid",
+                            gridTemplateColumns: "1fr 1fr",
+                            gap: 12,
+                        }}
+                    >
+                        <Input
+                            label="CA Max Score"
+                            type="number"
+                            value={editForm.testMaxScore}
+                            onChange={e =>
+                                setEditForm(f => ({
+                                    ...f,
+                                    testMaxScore: e.target.value,
+                                }))
+                            }
+                        />
+
+                        <Input
+                            label="Exam Max Score"
+                            type="number"
+                            value={editForm.examMaxScore}
+                            onChange={e =>
+                                setEditForm(f => ({
+                                    ...f,
+                                    examMaxScore: e.target.value,
+                                }))
+                            }
+                        />
+                    </div>
                 </div>
-                <div style={{ maxHeight: 360, overflowY: "auto", display: "flex", flexDirection: "column", gap: 6 }}>
-                    {loadingStudents ? <ScoreInputSkeleton rows={6} /> : students.length === 0 ? (
-                        <EmptyState icon="🎓" title="No students enrolled" desc="No students are enrolled in this subject" />
-                    ) : students.map(s => (
-                        <div key={s.id} className="score-row" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 12px", background: "var(--bg-2)", borderRadius: "var(--radius)", gap: 8 }}>
-                            <div style={{ fontSize: 13, fontWeight: 500, minWidth: 0, flex: 1 }}>{s.surname}, {s.otherNames}</div>
-                            <Input type="number" placeholder={`0–${effectiveTestMax(showBulkTestScores)}`} value={testScores[s.id] || ""} onChange={e => setTestScores(prev => ({ ...prev, [s.id]: e.target.value }))} style={{ width: 80, height: 36, textAlign: "center", flexShrink: 0 }} />
-                        </div>
-                    ))}
-                </div>
-                <div style={{ display: "flex", gap: 10, justifyContent: "flex-end", marginTop: 20 }}>
-                    <Btn variant="ghost" onClick={() => setShowBulkTestScores(null)}>Cancel</Btn>
-                    <Btn loading={submitting} onClick={handleBulkTestScoreSubmit} variant="warn">
-                        {Object.values(existingTestScoreIds).some(id => id != null) ? "Update CA Scores" : "Submit CA Scores"}
+
+                <div
+                    style={{
+                        display: "flex",
+                        gap: 10,
+                        justifyContent: "flex-end",
+                        marginTop: 24,
+                    }}
+                >
+                    <Btn
+                        variant="ghost"
+                        onClick={() => setShowEdit(null)}
+                    >
+                        Cancel
+                    </Btn>
+
+                    <Btn
+                        loading={editing}
+                        onClick={handleUpdateExam}
+                    >
+                        Save Changes
                     </Btn>
                 </div>
             </Modal>
+
+
+            {/* =================================================
+                MANUAL EXAM RESULTS MODAL
+               ================================================= */}
+
+            <Modal
+                open={!!showBulkResults}
+                onClose={() => !submitting && setShowBulkResults(null)}
+                title={`Exam Results: ${showBulkResults?.subjectName || ""}`}
+                width={520}
+            >
+                <div
+                    style={{
+                        fontSize: 12,
+                        color: "var(--text-2)",
+                        marginBottom: 12,
+                        padding: "8px 12px",
+                        background: "var(--bg-2)",
+                        borderRadius: "var(--radius)",
+                    }}
+                >
+                    Examination score — max {effectiveExamMax(showBulkResults)} pts
+                </div>
+
+                <div
+                    style={{
+                        maxHeight: 360,
+                        overflowY: "auto",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                    }}
+                >
+                    {loadingStudents ? (
+                        <ScoreInputSkeleton rows={6} />
+                    ) : students.length === 0 ? (
+                        <EmptyState
+                            icon="🎓"
+                            title="No students enrolled"
+                            desc="No students are enrolled in this subject."
+                        />
+                    ) : (
+                        students.map(student => {
+                            const max = effectiveExamMax(showBulkResults);
+                            const raw = parseFloat(scores[student.id]);
+
+                            return (
+                                <div
+                                    key={student.id}
+                                    className="score-row"
+                                    style={{
+                                        display: "flex",
+                                        alignItems: "center",
+                                        justifyContent: "space-between",
+                                        padding: "8px 12px",
+                                        background: "var(--bg-2)",
+                                        borderRadius: "var(--radius)",
+                                        gap: 8,
+                                    }}
+                                >
+                                    <div
+                                        style={{
+                                            fontSize: 13,
+                                            fontWeight: 500,
+                                            minWidth: 0,
+                                            flex: 1,
+                                        }}
+                                    >
+                                        {student.surname}, {student.otherNames}
+                                    </div>
+
+                                    <div
+                                        style={{
+                                            display: "flex",
+                                            alignItems: "center",
+                                            gap: 8,
+                                            flexShrink: 0,
+                                        }}
+                                    >
+                                        <Input
+                                            type="number"
+                                            placeholder={`0–${max}`}
+                                            value={scores[student.id] || ""}
+                                            onChange={e =>
+                                                setScores(prev => ({
+                                                    ...prev,
+                                                    [student.id]: e.target.value,
+                                                }))
+                                            }
+                                            style={{
+                                                width: 80,
+                                                height: 36,
+                                                textAlign: "center",
+                                            }}
+                                        />
+
+                                        {scores[student.id] !== "" &&
+                                            Number.isFinite(raw) && (
+                                                <Badge
+                                                    color={gradeColor(
+                                                        gradeScore(raw / max * 100)
+                                                    )}
+                                                >
+                                                    {gradeScore(raw / max * 100)}
+                                                </Badge>
+                                            )}
+                                    </div>
+                                </div>
+                            );
+                        })
+                    )}
+                </div>
+
+                <div
+                    style={{
+                        display: "flex",
+                        gap: 10,
+                        justifyContent: "flex-end",
+                        marginTop: 20,
+                    }}
+                >
+                    <Btn
+                        variant="ghost"
+                        disabled={submitting}
+                        onClick={() => setShowBulkResults(null)}
+                    >
+                        Cancel
+                    </Btn>
+
+                    <Btn
+                        loading={submitting}
+                        disabled={loadingStudents || !students.length}
+                        onClick={handleBulkSubmit}
+                        variant="success"
+                    >
+                        {Object.values(existingResultIds).some(id => id != null)
+                            ? "Update Results"
+                            : "Submit Results"}
+                    </Btn>
+                </div>
+            </Modal>
+
+
+            {/* =================================================
+                MANUAL CA SCORES MODAL
+               ================================================= */}
+
+            <Modal
+                open={!!showBulkTestScores}
+                onClose={() => !submitting && setShowBulkTestScores(null)}
+                title={`CA Scores: ${showBulkTestScores?.subjectName || ""}`}
+                width={520}
+            >
+                <div
+                    style={{
+                        fontSize: 12,
+                        color: "var(--warn)",
+                        marginBottom: 12,
+                        padding: "8px 12px",
+                        background: "var(--warn-dim)",
+                        borderRadius: "var(--radius)",
+                    }}
+                >
+                    CA/test score — max {effectiveTestMax(showBulkTestScores)} pts
+                </div>
+
+                <div
+                    style={{
+                        maxHeight: 360,
+                        overflowY: "auto",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 6,
+                    }}
+                >
+                    {loadingStudents ? (
+                        <ScoreInputSkeleton rows={6} />
+                    ) : students.length === 0 ? (
+                        <EmptyState
+                            icon="🎓"
+                            title="No students enrolled"
+                            desc="No students are enrolled in this subject."
+                        />
+                    ) : (
+                        students.map(student => (
+                            <div
+                                key={student.id}
+                                className="score-row"
+                                style={{
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "space-between",
+                                    padding: "8px 12px",
+                                    background: "var(--bg-2)",
+                                    borderRadius: "var(--radius)",
+                                    gap: 8,
+                                }}
+                            >
+                                <div
+                                    style={{
+                                        fontSize: 13,
+                                        fontWeight: 500,
+                                        minWidth: 0,
+                                        flex: 1,
+                                    }}
+                                >
+                                    {student.surname}, {student.otherNames}
+                                </div>
+
+                                <Input
+                                    type="number"
+                                    placeholder={`0–${effectiveTestMax(showBulkTestScores)}`}
+                                    value={testScores[student.id] || ""}
+                                    onChange={e =>
+                                        setTestScores(prev => ({
+                                            ...prev,
+                                            [student.id]: e.target.value,
+                                        }))
+                                    }
+                                    style={{
+                                        width: 80,
+                                        height: 36,
+                                        textAlign: "center",
+                                        flexShrink: 0,
+                                    }}
+                                />
+                            </div>
+                        ))
+                    )}
+                </div>
+
+                <div
+                    style={{
+                        display: "flex",
+                        gap: 10,
+                        justifyContent: "flex-end",
+                        marginTop: 20,
+                    }}
+                >
+                    <Btn
+                        variant="ghost"
+                        disabled={submitting}
+                        onClick={() => setShowBulkTestScores(null)}
+                    >
+                        Cancel
+                    </Btn>
+
+                    <Btn
+                        loading={submitting}
+                        disabled={loadingStudents || !students.length}
+                        onClick={handleBulkTestScoreSubmit}
+                        variant="warn"
+                    >
+                        {Object.values(existingTestScoreIds).some(id => id != null)
+                            ? "Update CA Scores"
+                            : "Submit CA Scores"}
+                    </Btn>
+                </div>
+            </Modal>
+
         </div>
     );
 }
