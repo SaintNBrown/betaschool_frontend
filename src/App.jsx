@@ -1,6 +1,5 @@
 import { useState, useEffect, useContext, createContext, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
-import * as XLSX from "xlsx";
 
 // ─────────────────────────────────────────────
 // DESIGN TOKENS & GLOBAL STYLES
